@@ -32,7 +32,7 @@ class PatchError(RuntimeError):
     pass
 
 
-def compute_geometry(userdata: dict, partition_gib: int) -> dict:
+def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: int | None = None, partition_last_lba: int | None = None) -> dict:
     if partition_gib < MIN_PARTITION_GIB:
         raise PatchError(
             f"partition size {partition_gib} GiB is too small; need at least "
@@ -49,11 +49,25 @@ def compute_geometry(userdata: dict, partition_gib: int) -> dict:
     align = MIB // sector
     if align <= 0:
         raise PatchError(f"lba_bytes {sector} is too large")
-    end = ((last + 1) // align) * align - 1
-    size_bytes = partition_gib * GIB
-    if size_bytes % sector:
-        raise PatchError("partition size is not aligned to lba_bytes")
-    start = end + 1 - size_bytes // sector
+    if (partition_first_lba is None) != (partition_last_lba is None):
+        raise PatchError("partition first and last LBA must be supplied together")
+    if partition_first_lba is not None and partition_last_lba is not None:
+        start = partition_first_lba
+        end = partition_last_lba
+        if end < start:
+            raise PatchError("partition last LBA is before first LBA")
+        size_bytes = (end - start + 1) * sector
+        if size_bytes < MIN_PARTITION_GIB * GIB:
+            raise PatchError(
+                f"partition size {size_bytes} bytes is too small; need at least "
+                f"{MIN_PARTITION_GIB} GiB (16.4 GiB root images + logs/headroom)"
+            )
+    else:
+        end = ((last + 1) // align) * align - 1
+        size_bytes = partition_gib * GIB
+        if size_bytes % sector:
+            raise PatchError("partition size is not aligned to lba_bytes")
+        start = end + 1 - size_bytes // sector
     if start <= first or (start - first) * sector < MIB:
         raise PatchError(
             f"{partition_gib} GiB unixnu partition leaves no usable userdata "
@@ -124,7 +138,7 @@ def patch_root_layout_text(text: str) -> str:
     )
 
 
-def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = None,
+def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = None, partition_first_lba: int | None = None, partition_last_lba: int | None = None,
                 *, output: dict | None = None) -> dict:
     device_dir = device_dir.resolve()
     board_path = device_dir / "board.toml"
@@ -142,7 +156,7 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     if not isinstance(userdata, dict):
         raise PatchError("board.toml has no [userdata] section")
 
-    geometry = compute_geometry(userdata, partition_gib)
+    geometry = compute_geometry(userdata, partition_gib, partition_first_lba, partition_last_lba)
     if data_gib is None:
         data_gib = partition_gib - ROOT_RESERVE_GIB
     if not isinstance(data_gib, int) or isinstance(data_gib, bool):
@@ -203,6 +217,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("device", type=Path, help="fresh UniXNU-sheng checkout")
     ap.add_argument("--partition-gib", type=int, required=True, help="new unixnu GPT partition size in GiB")
+    ap.add_argument("--partition-first-lba", type=int, default=None,
+                    help="exact first LBA of an existing unixnu GPT partition; use with --partition-last-lba")
+    ap.add_argument("--partition-last-lba", type=int, default=None,
+                    help="exact last LBA of an existing unixnu GPT partition; use with --partition-first-lba")
     ap.add_argument("--data-gib", type=int, default=None,
                     help=f"Data seed size in GiB (default: partition - {ROOT_RESERVE_GIB})")
     ap.add_argument("--report", type=Path, help="write patch report JSON here")
@@ -210,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
-        report = apply_patch(args.device, args.partition_gib, args.data_gib)
+        report = apply_patch(args.device, args.partition_gib, args.data_gib, args.partition_first_lba, args.partition_last_lba)
     except (PatchError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
