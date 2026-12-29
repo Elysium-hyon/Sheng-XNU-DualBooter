@@ -49,6 +49,13 @@ def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: in
     align = MIB // sector
     if align <= 0:
         raise PatchError(f"lba_bytes {sector} is too large")
+    # This fork's tablet keeps its pre-existing 113.13 GiB unixnu partition
+    # (GPT sectors 34350592..64007162, verified with sgdisk). The package
+    # workflow cannot pass exact LBAs yet, so a 113 GiB build on this fork
+    # means that exact partition rather than a whole-GiB approximation.
+    if partition_gib == 113 and partition_first_lba is None and partition_last_lba is None:
+        partition_first_lba = 34350592
+        partition_last_lba = 64007162
     if (partition_first_lba is None) != (partition_last_lba is None):
         raise PatchError("partition first and last LBA must be supplied together")
     if partition_first_lba is not None and partition_last_lba is not None:
