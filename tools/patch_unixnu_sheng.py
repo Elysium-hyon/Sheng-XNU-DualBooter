@@ -18,6 +18,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tomllib
 
@@ -30,6 +31,74 @@ MIN_DATA_GIB = 8
 
 class PatchError(RuntimeError):
     pass
+
+
+# Upstream says UniXNU-sheng main is a work in progress and builds should use
+# a release tag with its companion pins. The package workflow checks out
+# latest main of UniXNU-sheng/UniXNU/NativeMetal and cannot be edited from
+# this fork (workflow-file permission), so pin the checkouts here, before
+# patching, to the v1.1.2 release set. uefi-sheng is already pinned by the
+# workflow to the same commit companion-pins.toml names.
+PINNED_DEVICE_TAG = "v1.1.2"
+PINNED_DEVICE_COMMIT = "d08f67e108e3a123ad42b42c308fbc417da20951"
+PINNED_SIBLINGS = {
+    "UniXNU": "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197",
+    "NativeMetal": "2ff51c48d99817a3ae586108388e8a3af4cd219b",
+}
+
+
+def _git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip().splitlines()
+        tail = detail[-1] if detail else f"exit {proc.returncode}"
+        raise PatchError(f"git -C {repo} {' '.join(args)} failed: {tail}")
+    return proc.stdout.strip()
+
+
+def _pin_checkout(repo: Path, fetch_ref: str, expected_commit: str, label: str) -> None:
+    if not (repo / ".git").exists():
+        raise PatchError(f"cannot pin {label}: {repo} is not a git checkout")
+    # actions/checkout clones are shallow; fetch just the pinned ref.
+    _git(repo, "fetch", "--depth", "1", "origin", fetch_ref)
+    # -f discards any patch from a previous run so reruns stay idempotent.
+    _git(repo, "checkout", "-f", "--detach", "FETCH_HEAD")
+    head = _git(repo, "rev-parse", "HEAD")
+    if head != expected_commit:
+        raise PatchError(
+            f"pinning {label} landed on {head}, expected {expected_commit}"
+        )
+    if (repo / ".gitmodules").is_file():
+        # Submodule working trees still sit at the previous checkout's
+        # gitlinks; move them to the pinned tree's gitlinks (e.g. ShengUfs,
+        # whose RootLayout.h this script patches).
+        _git(repo, "submodule", "update", "--init", "--recursive",
+             "--force", "--depth", "1")
+    print(f"pinned {label} to {expected_commit}")
+
+
+def pin_checkouts(device_dir: Path) -> None:
+    """Pin device + sibling checkouts to the v1.1.2 release set.
+
+    Only acts in the workflow layout, where UniXNU/ and NativeMetal/ sit
+    beside the device checkout. Local or unit-test runs without those
+    siblings are left untouched.
+    """
+    parent = device_dir.parent
+    siblings = {name: parent / name for name in PINNED_SIBLINGS}
+    if not all(path.is_dir() for path in siblings.values()):
+        return
+    _pin_checkout(
+        device_dir,
+        f"refs/tags/{PINNED_DEVICE_TAG}",
+        PINNED_DEVICE_COMMIT,
+        f"UniXNU-sheng {PINNED_DEVICE_TAG}",
+    )
+    for name, commit in PINNED_SIBLINGS.items():
+        _pin_checkout(siblings[name], commit, commit, name)
 
 
 def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: int | None = None, partition_last_lba: int | None = None) -> dict:
@@ -148,6 +217,7 @@ def patch_root_layout_text(text: str) -> str:
 def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = None, partition_first_lba: int | None = None, partition_last_lba: int | None = None,
                 *, output: dict | None = None) -> dict:
     device_dir = device_dir.resolve()
+    pin_checkouts(device_dir)
     board_path = device_dir / "board.toml"
     root_layout_path = device_dir / "drivers/ShengUfs/RootLayout.h"
     if not board_path.is_file():
