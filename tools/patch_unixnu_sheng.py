@@ -6,12 +6,6 @@ Minimal changes:
   * board.toml: [userdata] first_lba/last_lba -> the new unixnu partition geometry
     (same arithmetic as UniXNU/scripts/dual_sys/gpt.py split), and data_gib ->
     the selected Data seed size.
-  * ONE-TIME INIT BUILD: board.toml macOS payload timeout 1 -> 3, and the
-    sibling UniXNU payload builder defaults the boot menu to the "install"
-    entry (Initialize macOS Data and boot) with no confirmation dialog and
-    data-reset=1 aks-data-identity=2 appended to its args. Boot the resulting
-    image ONCE to initialize Data; afterwards use a normal build (revert this
-    change) for everyday boots, or Data will be reset again.
 
 The [userdata] section name is intentionally kept so the current UniXNU build
 scripts work unchanged; only the partition name used by the XNU driver and the
@@ -170,7 +164,7 @@ def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: in
 def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) -> str:
     lines = text.splitlines(keepends=True)
     section = None
-    seen_first = seen_last = seen_data = seen_timeout = 0
+    seen_first = seen_last = seen_data = 0
     out: list[str] = []
 
     for raw in lines:
@@ -192,13 +186,6 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
                 if match:
                     body = f'{match.group(1)}"last_lba" = {last_lba}{match.group(2)}'
                     seen_last += 1
-        if section == '"os_overrides"."macos-27.3-26C5035r"."payload"':
-            match = re.match(r'^(\s*)"?timeout"?\s*=\s*\d+(.*)$', body)
-            if match:
-                # One-time init build: give the menu 3 s before it auto-boots
-                # the install entry (see patch_payload_text).
-                body = f'{match.group(1)}"timeout" = 3{match.group(2)}'
-                seen_timeout += 1
         match = re.match(r'^(\s*)"?data_gib"?\s*=\s*\d+(.*)$', body)
         if match:
             body = f'{match.group(1)}"data_gib" = {data_gib}{match.group(2)}'
@@ -212,10 +199,6 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
         )
     if seen_data < 1:
         raise PatchError("board.toml: no data_gib entries found to update")
-    if seen_timeout != 1:
-        raise PatchError(
-            f"board.toml: expected one macOS payload timeout, found {seen_timeout}"
-        )
     return "".join(out)
 
 
@@ -229,44 +212,6 @@ def patch_root_layout_text(text: str) -> str:
     raise PatchError(
         'RootLayout.h: expected exactly one `static const char wanted[] = "userdata";` line'
     )
-
-
-def patch_payload_text(text: str) -> str:
-    """Make the generated unixnu.toml auto-run Data initialization once.
-
-    Upstream payload.py hardcodes default = "xnu" and emits the install entry
-    behind a confirmation dialog. On this 3-key tablet the 1 s countdown
-    auto-boots normal Boot before Initialize can be selected, and the confirm
-    dialog is unreliable, leaving Data uninitialized (black/grey screen with
-    cursor and volume HUD). Rewrite the generated config so the install entry
-    is the default, carries no confirm fields, and its args end with
-    data-reset=1 aks-data-identity=2 (the same pair board.toml confirm_args
-    would have appended; aks-data-identity=2 = fresh Data identity, while the
-    normal entry keeps aks-data-identity=1). ONE-TIME: revert after desktop
-    is reached, otherwise every boot re-resets Data.
-    """
-    old_default = 'default = "xnu"'
-    new_default = 'default = "install"'
-    old_entry = (
-        "        config += (f'[[entry]]\\nid = \"install\"\\ntitle = {json.dumps(install.get(\"title\", \"Install and boot\"))}\\n'\n"
-        "                   f'confirm = {json.dumps(install[\"confirm\"])}\\nconfirm_titles = {json.dumps(titles)}\\nconfirm_args = {json.dumps(extra)}\\n'\n"
-        "                   f'type = \"xnu\"\\npath = \"Payloads/kernel.macho\"\\n{initrd}args = \"{line}\"\\n')"
-    )
-    new_entry = (
-        "        # One-time init build (see patch_unixnu_sheng.py): no confirmation\n"
-        "        # dialog, reset args baked into the install entry.\n"
-        "        config += (f'[[entry]]\\nid = \"install\"\\ntitle = {json.dumps(install.get(\"title\", \"Install and boot\"))}\\n'\n"
-        "                   f'type = \"xnu\"\\npath = \"Payloads/kernel.macho\"\\n{initrd}args = \"{line} data-reset=1 aks-data-identity=2\"\\n')"
-    )
-    if new_default in text and new_entry in text:
-        return text  # idempotent rerun
-    if text.count(old_default) != 1:
-        raise PatchError('payload.py: expected exactly one default = "xnu"')
-    if text.count(old_entry) != 1:
-        raise PatchError("payload.py: install entry block not found verbatim")
-    text = text.replace(old_default, new_default, 1)
-    text = text.replace(old_entry, new_entry, 1)
-    return text
 
 
 def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = None, partition_first_lba: int | None = None, partition_last_lba: int | None = None,
@@ -311,14 +256,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
         data_gib,
     )
     root_text = patch_root_layout_text(root_layout_path.read_text())
-    # One-time init default lives in the sibling UniXNU checkout's payload
-    # builder (workflow layout). Absent sibling = local/unit run, skip.
-    payload_path = device_dir.parent / "UniXNU" / "scripts" / "unixnu" / "payload.py"
-    payload_text = None
-    if payload_path.is_file():
-        payload_text = patch_payload_text(payload_path.read_text())
-    elif all((device_dir.parent / name).is_dir() for name in PINNED_SIBLINGS):
-        raise PatchError(f"UniXNU payload builder not found at {payload_path}")
 
     # Validate the patched TOML before writing either file.
     try:
@@ -333,8 +270,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
     if value is not None and value != data_gib:
         raise PatchError("patched board.toml data_gib validation failed")
     macos = patched.get("os_overrides", {}).get("macos-27.3-26C5035r", {})
-    if macos.get("payload", {}).get("timeout") != 3:
-        raise PatchError("patched board.toml macOS payload timeout validation failed")
     value = macos.get("payload", {}).get("runtime", {}).get("data_gib")
     if value is not None and value != data_gib:
         raise PatchError("patched macOS data_gib validation failed")
@@ -349,10 +284,6 @@ def apply_patch(device_dir: Path, partition_gib: int, data_gib: int | None = Non
 
     root_layout_path.write_text(root_text)
     board_path.write_text(board_text)
-    if payload_text is not None:
-        payload_path.write_text(payload_text)
-        print("one-time init: boot menu defaults to install entry, no confirm, "
-              "data-reset=1 aks-data-identity=2")
 
     if output is not None:
         output.append(report)
