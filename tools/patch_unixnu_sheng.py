@@ -199,7 +199,27 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
         )
     if seen_data < 1:
         raise PatchError("board.toml: no data_gib entries found to update")
-    return "".join(out)
+    text = "".join(out)
+    # Apple ID: v1.1.2 already ships aks=1 aks-sls=3 aks-data-identity=1
+    # aks-keybag=1 with the class 10/11 driver fix (issue #350 follow-up).
+    # The old aks-keybag=0 workaround breaks login on fresh Data, so assert
+    # the fixed anchor is present instead of applying it.
+    aks_anchor = '"aks=1", "aks-sls=3", "aks-data-identity=1", "aks-keybag=1"'
+    if text.count(aks_anchor) != 1:
+        raise PatchError("board.toml: expected fixed AKS args anchor exactly once")
+    # Stutter A/B: v1.1.2 already contains the #355 cursor fast path, but
+    # nobody has hardware-confirmed it and this tablet still stutters with
+    # a black wallpaper. dpu-layers=1 is upstream's official single-layer
+    # opt-out; test whether multi-layer scanout is the cause. Reversible:
+    # remove this block and rebuild to return to 4-layer default.
+    dpu_anchor = '"dpu-scanout=2", "dpu-ubwc=2", "dpu-vblank=1"'
+    if '"dpu-layers=1"' in text:
+        pass  # idempotent rerun
+    elif text.count(dpu_anchor) == 1:
+        text = text.replace(dpu_anchor, dpu_anchor + ', "dpu-layers=1"', 1)
+    else:
+        raise PatchError("board.toml: expected DPU args anchor exactly once")
+    return text
 
 
 def patch_root_layout_text(text: str) -> str:
