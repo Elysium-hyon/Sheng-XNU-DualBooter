@@ -67,6 +67,11 @@ DEVICE_PRS = (
     (403, "f93d6bdb02812a894488bd65d78d4d4e2f192213"),
 )
 
+# NativeTouchID submodule bump past the v1.1.2 gitlink (efd6177d):
+# 2ccaa14c adds only docs plus fix/enroll-default-finger-name (first
+# enrolled finger shown as "Finger 2"); no daemon logic changes.
+PINNED_NATIVETOUCHID_COMMIT = "2ccaa14cfb6d44a9b2bf73d72c54a8c8c0f053bf"
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
@@ -127,11 +132,31 @@ def pin_checkouts(device_dir: Path) -> None:
         PINNED_DEVICE_COMMIT,
         f"UniXNU-sheng {PINNED_DEVICE_TAG}",
     )
+    _bump_nativetouchid(device_dir)
     for name, commit in PINNED_SIBLINGS.items():
         _pin_checkout(siblings[name], commit, commit, name)
     _cherry_pick_device_prs(device_dir)
     _require_fingerprint_ta(device_dir)
     _cherry_pick_nativemetal_perf_prs(siblings["NativeMetal"])
+
+
+def _bump_nativetouchid(device_dir: Path) -> None:
+    """Move drivers/NativeTouchID submodule to the finger-name fix."""
+    repo = device_dir / "drivers/NativeTouchID"
+    if not (repo / ".git").exists():
+        raise PatchError(f"NativeTouchID submodule not found at {repo}")
+    _git(repo, "fetch", "--depth", "1", "origin",
+         PINNED_NATIVETOUCHID_COMMIT)
+    _git(repo, "checkout", "-f", "--detach", "FETCH_HEAD")
+    _git(repo, "reset", "--hard", "HEAD")
+    _git(repo, "clean", "-fdx")
+    head = _git(repo, "rev-parse", "HEAD")
+    if head != PINNED_NATIVETOUCHID_COMMIT:
+        raise PatchError(
+            f"NativeTouchID landed on {head}, expected "
+            f"{PINNED_NATIVETOUCHID_COMMIT}"
+        )
+    print(f"pinned NativeTouchID to {PINNED_NATIVETOUCHID_COMMIT}")
 
 
 def _cherry_pick_device_prs(repo: Path) -> None:
@@ -180,17 +205,47 @@ def _require_fingerprint_ta(device_dir: Path) -> None:
     text = path.read_text()
     old = "os.environ.get('UNIXNU_REQUIRE_FINGERPRINT_TA') == '1'"
     new = "os.environ.get('UNIXNU_REQUIRE_FINGERPRINT_TA') != '0'"
-    if new in text:
-        print("fingerprint TA already hard-required")
+    if new in text and "# dualbooter: extract fingerprint TAs" in text:
+        print("fingerprint TA already hard-required with extraction order fix")
         return
-    if text.count(old) != 1:
+    if new in text:
+        pass  # hard-require already flipped; only injection remains
+    elif text.count(old) != 1:
         raise PatchError(
             "stage-fingerprint-firmware.py: expected exactly one "
             "UNIXNU_REQUIRE_FINGERPRINT_TA check, found "
             f"{text.count(old)}; upstream changed, re-verify"
         )
-    path.write_text(text.replace(old, new))
-    print("fingerprint TA hard-required (UNIXNU_REQUIRE_FINGERPRINT_TA != 0)")
+    text = text.replace(old, new)
+    # Issue #387: build-boot-runtime.py stages fingerprint firmware
+    # before the board preflight downloads/extracts it, so on clean CI
+    # keymint.mbn is absent at stage time and enrollment fails rc=5.
+    # Make the stage script itself run download+extract first when the
+    # TAs are missing from the default cache (same commands preflight
+    # runs later; both no-op once extracted, archive deleted).
+    marker = "# dualbooter: extract fingerprint TAs before staging (#387)"
+    if marker not in text:
+        anchor = "verified = {}\nmissing = []\n"
+        if text.count(anchor) != 1:
+            raise PatchError(
+                "stage-fingerprint-firmware.py: expected exactly one "
+                f"verified/missing anchor, found {text.count(anchor)}; "
+                "upstream changed, re-verify"
+            )
+        inject = (
+            marker + "\n"
+            "if a.source == root / '.cache/firmware/qcom/sm8550/sheng' and any(\n"
+            "        not (a.source / name).is_file() for name in manifest['files']):\n"
+            "    import subprocess as _sp, sys as _sys\n"
+            "    for _cmd in (['scripts/download-sheng-firmware.py'],\n"
+            "                 ['scripts/extract-sheng-firmware.py', '--delete-archive']):\n"
+            "        print('fingerprint TAs missing; running', *_cmd, flush=True)\n"
+            "        _sp.run([_sys.executable, str(root / _cmd[0]), *_cmd[1:]],\n"
+            "                check=True)\n"
+        )
+        text = text.replace(anchor, inject + anchor)
+    path.write_text(text)
+    print("fingerprint TA hard-required; extraction runs before staging (#387)")
 
 
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
