@@ -207,18 +207,6 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
     aks_anchor = '"aks=1", "aks-sls=3", "aks-data-identity=1", "aks-keybag=1"'
     if text.count(aks_anchor) != 1:
         raise PatchError("board.toml: expected fixed AKS args anchor exactly once")
-    # Stutter A/B: v1.1.2 already contains the #355 cursor fast path, but
-    # nobody has hardware-confirmed it and this tablet still stutters with
-    # a black wallpaper. dpu-layers=1 is upstream's official single-layer
-    # opt-out; test whether multi-layer scanout is the cause. Reversible:
-    # remove this block and rebuild to return to 4-layer default.
-    dpu_anchor = '"dpu-scanout=2", "dpu-ubwc=2", "dpu-vblank=1"'
-    if '"dpu-layers=1"' in text:
-        pass  # idempotent rerun
-    elif text.count(dpu_anchor) == 1:
-        text = text.replace(dpu_anchor, dpu_anchor + ', "dpu-layers=1"', 1)
-    else:
-        raise PatchError("board.toml: expected DPU args anchor exactly once")
     return text
 
 
