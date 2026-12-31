@@ -59,6 +59,14 @@ NATIVEMETAL_PERF_PRS = (
     (152, "a8456beef29a1b04f1ed015f06293a5632dea2cb"),
 )
 
+# Unmerged UniXNU-sheng PR #403 (cursor swap coalescing, fixes #366):
+# cursor-only swaps starve queued desktop swaps, pinning content present
+# rate. Single commit based on the v1.1.2 pin; hardware verified on
+# sheng 12 GiB. Head verified before cherry-picking; conflict fails loud.
+DEVICE_PRS = (
+    (403, "f93d6bdb02812a894488bd65d78d4d4e2f192213"),
+)
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
@@ -121,7 +129,68 @@ def pin_checkouts(device_dir: Path) -> None:
     )
     for name, commit in PINNED_SIBLINGS.items():
         _pin_checkout(siblings[name], commit, commit, name)
+    _cherry_pick_device_prs(device_dir)
+    _require_fingerprint_ta(device_dir)
     _cherry_pick_nativemetal_perf_prs(siblings["NativeMetal"])
+
+
+def _cherry_pick_device_prs(repo: Path) -> None:
+    """Cherry-pick unmerged UniXNU-sheng PRs onto the v1.1.2 pin."""
+    for number, head in DEVICE_PRS:
+        _git(repo, "fetch", "origin", f"refs/pull/{number}/head")
+        fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+        if fetched != head:
+            raise PatchError(
+                f"UniXNU-sheng PR #{number} head is {fetched}, expected "
+                f"{head}; upstream PR moved, re-verify before building"
+            )
+        parents = _git(repo, "rev-list", "--parents", "-n", "1", head).split()
+        if len(parents) != 2:
+            raise PatchError(
+                f"UniXNU-sheng PR #{number} head {head} has "
+                f"{len(parents) - 1} parents; expected a single non-merge commit"
+            )
+        try:
+            _git(repo, "-c", "user.name=dualbooter", "-c",
+                 "user.email=dualbooter@localhost", "cherry-pick", head)
+        except PatchError:
+            subprocess.run(["git", "-C", str(repo), "cherry-pick", "--abort"],
+                           capture_output=True, text=True)
+            raise PatchError(
+                f"cherry-picking UniXNU-sheng PR #{number} ({head}) onto "
+                f"{PINNED_DEVICE_COMMIT} conflicted; refusing to build "
+                "without it"
+            )
+        print(f"cherry-picked UniXNU-sheng PR #{number} ({head})")
+
+
+def _require_fingerprint_ta(device_dir: Path) -> None:
+    """Fail packaging when fingerprint TAs are missing.
+
+    stage-fingerprint-firmware.py only hard-fails when
+    UNIXNU_REQUIRE_FINGERPRINT_TA=1, but this patch script runs in an
+    earlier workflow step and cannot export env to the packaging step.
+    Flip the stage script's default to required (opt out with =0) so a
+    build without TAs errors instead of silently shipping broken
+    Touch ID enrollment.
+    """
+    path = device_dir / "scripts/stage-fingerprint-firmware.py"
+    if not path.is_file():
+        raise PatchError(f"stage-fingerprint-firmware.py not found at {path}")
+    text = path.read_text()
+    old = "os.environ.get('UNIXNU_REQUIRE_FINGERPRINT_TA') == '1'"
+    new = "os.environ.get('UNIXNU_REQUIRE_FINGERPRINT_TA') != '0'"
+    if new in text:
+        print("fingerprint TA already hard-required")
+        return
+    if text.count(old) != 1:
+        raise PatchError(
+            "stage-fingerprint-firmware.py: expected exactly one "
+            "UNIXNU_REQUIRE_FINGERPRINT_TA check, found "
+            f"{text.count(old)}; upstream changed, re-verify"
+        )
+    path.write_text(text.replace(old, new))
+    print("fingerprint TA hard-required (UNIXNU_REQUIRE_FINGERPRINT_TA != 0)")
 
 
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
