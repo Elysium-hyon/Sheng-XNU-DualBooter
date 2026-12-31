@@ -415,13 +415,17 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
     if seen_data < 1:
         raise PatchError("board.toml: no data_gib entries found to update")
     text = "".join(out)
-    # Apple ID: v1.1.2 already ships aks=1 aks-sls=3 aks-data-identity=1
-    # aks-keybag=1 with the class 10/11 driver fix (issue #350 follow-up).
-    # The old aks-keybag=0 workaround breaks login on fresh Data, so assert
-    # the fixed anchor is present instead of applying it.
+    # Account repair: after fingerprint enrollment on existing Data,
+    # aks_unwrap_key (selector 11) fails with kIOReturnNotPermitted and
+    # Apple Account update/sign-out spin forever. Use the hardware-verified
+    # existing-Data variant from issue #350: omit aks-sls and disable the
+    # optional software keybag. Temporary-boot test before flashing.
     aks_anchor = '"aks=1", "aks-sls=3", "aks-data-identity=1", "aks-keybag=1"'
+    aks_repair = '"aks=1", "aks-data-identity=1", "aks-keybag=0"'
     if text.count(aks_anchor) != 1:
         raise PatchError("board.toml: expected fixed AKS args anchor exactly once")
+    text = text.replace(aks_anchor, aks_repair, 1)
+    print("patched AKS args for account repair: omit aks-sls, aks-keybag=0")
     return text
 
 
