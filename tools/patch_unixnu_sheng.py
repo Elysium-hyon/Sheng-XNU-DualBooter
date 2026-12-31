@@ -79,6 +79,13 @@ def _pin_checkout(repo: Path, fetch_ref: str, expected_commit: str, label: str) 
     _git(repo, "fetch", "--depth", "1", "origin", fetch_ref)
     # -f discards any patch from a previous run so reruns stay idempotent.
     _git(repo, "checkout", "-f", "--detach", "FETCH_HEAD")
+    # checkout -f keeps untracked/ignored files from the workflow's initial
+    # main checkout; stale lab-patch leftovers there get re-applied by the
+    # package build and break compilation (pmap.h redefinition, run #7).
+    # Reset and clean so the pinned tree is exactly the pin. Data seed is
+    # restored by a later workflow step, so cleaning out/ here is safe.
+    _git(repo, "reset", "--hard", "HEAD")
+    _git(repo, "clean", "-fdx")
     head = _git(repo, "rev-parse", "HEAD")
     if head != expected_commit:
         raise PatchError(
@@ -90,6 +97,8 @@ def _pin_checkout(repo: Path, fetch_ref: str, expected_commit: str, label: str) 
         # whose RootLayout.h this script patches).
         _git(repo, "submodule", "update", "--init", "--recursive",
              "--force", "--depth", "1")
+        _git(repo, "submodule", "foreach", "--recursive",
+             "git reset --hard && git clean -fdx")
     print(f"pinned {label} to {expected_commit}")
 
 
@@ -144,6 +153,43 @@ def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
                 "build without it"
             )
         print(f"cherry-picked NativeMetal PR #{number} ({head})")
+    _ensure_nativemetal_includes(repo)
+
+
+def _ensure_nativemetal_includes(repo: Path) -> None:
+    """PR #152 uses std::list/std::map without including them (build #7)."""
+    path = repo / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
+    if not path.is_file():
+        raise PatchError(f"NativeAdrenoMetalV2.mm not found at {path}")
+    text = path.read_text()
+    missing = [
+        header for header in ("list", "map")
+        if f"#include <{header}>" not in text
+        and f"#import <{header}>" not in text
+    ]
+    if missing:
+        lines = text.splitlines(keepends=True)
+        insert_at = None
+        for index, line in enumerate(lines):
+            if re.match(r"\s*#\s*(?:include|import)\b", line):
+                insert_at = index + 1
+            elif insert_at is not None and line.strip():
+                break
+        if insert_at is None:
+            raise PatchError(
+                "NativeAdrenoMetalV2.mm: no include block to extend"
+            )
+        lines[insert_at:insert_at] = [
+            f"#include <{header}>\n" for header in missing
+        ]
+        text = "".join(lines)
+        path.write_text(text)
+    for header in ("list", "map"):
+        if f"#include <{header}>" not in text:
+            raise PatchError(
+                f"NativeAdrenoMetalV2.mm: missing #include <{header}>"
+            )
+    print("ensured NativeAdrenoMetalV2.mm includes <list> and <map>")
 
 
 def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: int | None = None, partition_last_lba: int | None = None) -> dict:
