@@ -46,6 +46,19 @@ PINNED_SIBLINGS = {
     "NativeMetal": "2ff51c48d99817a3ae586108388e8a3af4cd219b",
 }
 
+# Unmerged upstream NativeMetal perf PRs cherry-picked onto the pin for
+# private use (stutter mitigation). Each PR is a single non-merge commit
+# based on 19d7e705; heads are verified before cherry-picking and any
+# conflict fails the build loudly instead of silently dropping the fix.
+#   #142 GMEM clear UBWC on-chip by default (+fillrate, hardware verified)
+#   #147 TILE6_3 mipmaps / Shared SR tiling / Shared RT UBWC on A740
+#   #152 bounded in-memory IR3 shader cache for sandboxed processes
+NATIVEMETAL_PERF_PRS = (
+    (142, "840d6560563cf90d32e596d785f5ca6a8b8cc5b2"),
+    (147, "5a32cad5fb8706d35358a2aabf78778d5d554142"),
+    (152, "a8456beef29a1b04f1ed015f06293a5632dea2cb"),
+)
+
 
 def _git(repo: Path, *args: str) -> str:
     proc = subprocess.run(
@@ -99,6 +112,38 @@ def pin_checkouts(device_dir: Path) -> None:
     )
     for name, commit in PINNED_SIBLINGS.items():
         _pin_checkout(siblings[name], commit, commit, name)
+    _cherry_pick_nativemetal_perf_prs(siblings["NativeMetal"])
+
+
+def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
+    """Cherry-pick unmerged NativeMetal perf PRs onto the pinned checkout."""
+    for number, head in NATIVEMETAL_PERF_PRS:
+        # Full fetch (not shallow): cherry-pick needs the PR commit's parent.
+        _git(repo, "fetch", "origin", f"refs/pull/{number}/head")
+        fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+        if fetched != head:
+            raise PatchError(
+                f"NativeMetal PR #{number} head is {fetched}, expected {head}; "
+                "upstream PR moved, re-verify before building"
+            )
+        parents = _git(repo, "rev-list", "--parents", "-n", "1", head).split()
+        if len(parents) != 2:
+            raise PatchError(
+                f"NativeMetal PR #{number} head {head} has "
+                f"{len(parents) - 1} parents; expected a single non-merge commit"
+            )
+        try:
+            _git(repo, "-c", "user.name=dualbooter", "-c",
+                 "user.email=dualbooter@localhost", "cherry-pick", head)
+        except PatchError:
+            subprocess.run(["git", "-C", str(repo), "cherry-pick", "--abort"],
+                           capture_output=True, text=True)
+            raise PatchError(
+                f"cherry-picking NativeMetal PR #{number} ({head}) onto "
+                f"{PINNED_SIBLINGS['NativeMetal']} conflicted; refusing to "
+                "build without it"
+            )
+        print(f"cherry-picked NativeMetal PR #{number} ({head})")
 
 
 def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: int | None = None, partition_last_lba: int | None = None) -> dict:
