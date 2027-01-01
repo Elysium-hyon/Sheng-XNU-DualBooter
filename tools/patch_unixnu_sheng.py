@@ -85,6 +85,22 @@ NATIVEMETAL_PR154_FILES = (
     "patches/mesa-85fda-ir3-opt.patch",
 )
 
+# NativeMetal PR #182 retries IOSurface imports while an old mapping destroy
+# keeps answering NM_V2_DESTROY_PENDING under concurrent submissions, avoiding
+# nil plane textures (rc=-10) and GPU-process restarts / window flicker.
+NATIVEMETAL_PR182_HEAD = "b90109616777abf9e346545b3e5f8cef5fc998f9"
+
+# Unmerged UniXNU core PRs cherry-picked onto the pinned commit.
+#   #480 backport 5 upstream Mesa Turnip LRZ, descriptor, and NULL-check fixes
+#   #464 flush cache lines of pages leaving the cacheable type
+#   #465 map uncached DRAM as Normal non-cacheable (applied via helper below
+#        because #464 and #465 both append to the same series file tail)
+UNIXNU_PRS = (
+    (480, "0087de9eaf303f8a5fe8844ff616766703b5700c", ("0087de9eaf303f8a5fe8844ff616766703b5700c",)),
+    (464, "94d369e2196f689837c40b9d1e5ba186390cd0fd", ("94d369e2196f689837c40b9d1e5ba186390cd0fd",)),
+)
+UNIXNU_PR465_HEAD = "9746f6c69310413e681852ad6413107d241f922a"
+
 # Unmerged UniXNU-sheng Batch 1 PRs (code commits only; skip porting.toml-only
 # doc commits to avoid needless merge conflicts). Each entry is
 # (pr_number, expected_head_sha, (commits...)).
@@ -164,6 +180,8 @@ DEVICE_SUBMODULE_PRS = (
     ),
 )
 
+# Note: Adreno740 PR #35 (release non-pool IOMemoryMap in dropViews) is already
+# included in pinned Adreno740 commit 9bf9160.
 UNIXNU_SUBMODULE_PRS = (
     (
         "drivers/ArmCpu",
@@ -273,8 +291,13 @@ def pin_checkouts(device_dir: Path) -> None:
     _bump_nativetouchid(device_dir)
     for name, commit in PINNED_SIBLINGS.items():
         _pin_checkout(siblings[name], commit, commit, name)
+    _cherry_pick_pr_specs(
+        siblings["UniXNU"], UNIXNU_PRS, "UniXNU", PINNED_SIBLINGS["UniXNU"]
+    )
+    _apply_unixnu_pr465(siblings["UniXNU"])
     _cherry_pick_device_prs(device_dir)
     _strip_missing_sleep_sensor_hooks(device_dir)
+    _patch_sleep_charging_and_thermal(device_dir)
     for rel_path, label, specs in DEVICE_SUBMODULE_PRS:
         sub_repo = device_dir / rel_path
         if not (sub_repo / ".git").exists():
@@ -559,13 +582,274 @@ def _require_fingerprint_ta(device_dir: Path) -> None:
     print("fingerprint TA hard-required; extraction runs before staging (#387)")
 
 
+def _apply_unixnu_pr465(repo: Path) -> None:
+    """Apply UniXNU PR #465 (uncached DRAM as Normal non-cacheable) after #464."""
+    _git(repo, "fetch", "origin", "refs/pull/465/head")
+    fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+    if fetched != UNIXNU_PR465_HEAD:
+        raise PatchError(
+            f"UniXNU PR #465 head is {fetched}, expected {UNIXNU_PR465_HEAD}; "
+            "upstream PR moved, re-verify before building"
+        )
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", fetched).split()
+    if len(parents) != 2:
+        raise PatchError(
+            f"UniXNU PR #465 head {fetched} has {len(parents) - 1} parents; "
+            "expected a single non-merge commit"
+        )
+    patch_rel = "patches/xnu-12377/arm64-uncached-dram-normal.patch"
+    series_rel = "profiles/arch/arm64e/patches/xnu/series"
+    patch_path = repo / patch_rel
+    series_path = repo / series_rel
+    if not series_path.is_file():
+        raise PatchError(f"UniXNU series file not found at {series_path}")
+
+    show_proc = subprocess.run(
+        ["git", "-C", str(repo), "show", f"{fetched}:{patch_rel}"],
+        capture_output=True, text=True,
+    )
+    if show_proc.returncode != 0 or not show_proc.stdout:
+        raise PatchError(f"failed to read {patch_rel} from UniXNU PR #465")
+    patch_path.parent.mkdir(parents=True, exist_ok=True)
+    patch_path.write_text(show_proc.stdout)
+
+    entry = "../../../../../patches/xnu-12377/arm64-uncached-dram-normal.patch\n"
+    prev_entry = "../../../../../patches/xnu-12377/arm64-flush-lines-of-uncached-pages.patch\n"
+    series_text = series_path.read_text()
+    if entry not in series_text:
+        if prev_entry not in series_text:
+            raise PatchError(
+                f"{series_rel}: expected {prev_entry.strip()} before appending PR #465"
+            )
+        if not series_text.endswith("\n"):
+            series_text += "\n"
+        series_text += entry
+        series_path.write_text(series_text)
+
+    _git(repo, "add", "--", patch_rel, series_rel)
+    diff_proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--cached", "--quiet"],
+        capture_output=True, text=True,
+    )
+    if diff_proc.returncode != 0:
+        _git(
+            repo,
+            "-c", "user.name=dualbooter",
+            "-c", "user.email=dualbooter@localhost",
+            "commit", "-m", "Apply UniXNU PR #465 (uncached DRAM as Normal non-cacheable)",
+        )
+    print(f"applied UniXNU PR #465 ({UNIXNU_PR465_HEAD}) after PR #464")
+
+
+def _patch_sleep_charging_and_thermal(device_dir: Path) -> None:
+    """Fix screen-off charging stall (#382) and soften screen-on virtual-skin throttling.
+
+    Releases ADSP thermal level / FCC to default safe values when entering sleep with
+    external power connected and battery/USB hardware safety tiers inactive. Also raises
+    high-virtual-skin screen-on floors while leaving JEITA (45/46/47 C) and USB (60 C)
+    safety backstops untouched.
+    """
+    battery_path = device_dir / "package/ShengBattery.cpp"
+    if not battery_path.is_file():
+        raise PatchError(f"ShengBattery.cpp not found at {battery_path}")
+    btext = battery_path.read_text()
+    old_sleep = (
+        "        if (__atomic_exchange_n(&self->sleepPending, 0u, __ATOMIC_ACQ_REL)) {\n"
+        "            self->systemSleeping = true;\n"
+        "            self->updateChargeThermalTimer(false);\n"
+        "        }\n"
+    )
+    new_sleep = (
+        "        if (__atomic_exchange_n(&self->sleepPending, 0u, __ATOMIC_ACQ_REL)) {\n"
+        "            self->systemSleeping = true;\n"
+        "            self->updateChargeThermalTimer(false);\n"
+        "            if (self->wasUp && self->lastExternal == 1) {\n"
+        "                self->thermalBypassState = {};\n"
+        "                self->syncChargeLimit();\n"
+        "                if (self->chargeThermalEnabled &&\n"
+        "                    self->chargeThermal.jeita_tier == 0u && !self->chargeThermal.usb_hot) {\n"
+        "                    sheng_battmgr_set_thermal_level(&self->bm, 0);\n"
+        "                    sheng_battmgr_set_fcc_ua(&self->bm, SHENG_CT_FCC_DEFAULT_UA);\n"
+        "                    self->chargeThermal.applied_level = 0u;\n"
+        "                    self->chargeThermal.applied_fcc_ua = SHENG_CT_FCC_DEFAULT_UA;\n"
+        "                    self->lastCtLevel = 0u;\n"
+        "                    self->lastCtFccMa = SHENG_CT_FCC_DEFAULT_UA / 1000u;\n"
+        "                }\n"
+        "                self->pump();\n"
+        "            }\n"
+        "        }\n"
+    )
+    if new_sleep not in btext:
+        if btext.count(old_sleep) != 1:
+            raise PatchError(
+                f"ShengBattery.cpp: expected sleepPending anchor once, found {btext.count(old_sleep)}"
+            )
+        btext = btext.replace(old_sleep, new_sleep, 1)
+        battery_path.write_text(btext)
+    print("patched ShengBattery.cpp: release thermal level/FCC on sleep entry (#382)")
+
+    ct_path = device_dir / "package/ShengChargeThermal.h"
+    if not ct_path.is_file():
+        raise PatchError(f"ShengChargeThermal.h not found at {ct_path}")
+    ctext = ct_path.read_text()
+    ct_replacements = (
+        (
+            "    { 42000, 41000, 1300u },\n"
+            "    { 43000, 42000, 1400u },\n"
+            "    { 44500, 43000, 1400u },\n"
+            "    { 45000, 44500, 1500u },\n",
+            "    { 42000, 41000,  800u },\n"
+            "    { 43000, 42000,  900u },\n"
+            "    { 44500, 43000, 1000u },\n"
+            "    { 45000, 44500, 1100u },\n",
+            "kShengCtMonitorBat top 4 levels",
+        ),
+        (
+            "    { 40500, 39700, 43000, 10650000, 670000, 0, 10000u,  4000u },\n"
+            "    { 44000, 43500, 44000, 10650000, 670000, 0,  1000u,  1000u },\n"
+            "    { 45000, 44500, 45000, 10650000, 670000, 0,   500u,   500u },\n"
+            "    { 45500, 45000, 45500, 10650000, 670000, 0,   300u,   300u },\n",
+            "    { 40500, 39700, 43000, 10650000, 670000, 0, 14000u,  5000u },\n"
+            "    { 44000, 43500, 44000, 10650000, 670000, 0,  4000u,  3000u },\n"
+            "    { 45000, 44500, 45000, 10650000, 670000, 0,  3000u,  2000u },\n"
+            "    { 45500, 45000, 45500, 10650000, 670000, 0,  2000u,  1500u },\n",
+            "kShengCtSicNormal top 4 tiers",
+        ),
+        (
+            "    { 41000, 40000, 42500, 10650000, 670000, 0,  4000u,  2500u },\n"
+            "    { 45500, 44500, 45500, 10650000, 670000, 0,  2800u,  2000u },\n"
+            "    { 46500, 46000, 46500, 10650000, 670000, 0,  2000u,  1000u },\n"
+            "    { 47000, 46700, 47000,  6650000, 670000, 0,   500u,   500u },\n",
+            "    { 41000, 40000, 42500, 10650000, 670000, 0,  8000u,  4000u },\n"
+            "    { 45500, 44500, 45500, 10650000, 670000, 0,  5000u,  3000u },\n"
+            "    { 46500, 46000, 46500, 10650000, 670000, 0,  3500u,  2500u },\n"
+            "    { 47000, 46700, 47000,  6650000, 670000, 0,  2500u,  2000u },\n",
+            "kShengCtSicTgame top 4 tiers",
+        ),
+    )
+    changed = False
+    for old, new, label in ct_replacements:
+        if new in ctext:
+            continue
+        if ctext.count(old) != 1:
+            raise PatchError(
+                f"ShengChargeThermal.h: expected {label} anchor once, found {ctext.count(old)}"
+            )
+        ctext = ctext.replace(old, new, 1)
+        changed = True
+    if "static const int32_t kTrig[3] SHENG_CT_RO_CONST = { 45000, 46000, 47000 };" not in ctext:
+        raise PatchError("ShengChargeThermal.h: JEITA safety trigger check failed")
+    if "if (in->usb_mc >= 60000) st->usb_hot = 1u;" not in ctext:
+        raise PatchError("ShengChargeThermal.h: USB NTC safety trigger check failed")
+    if changed:
+        ct_path.write_text(ctext)
+    print("patched ShengChargeThermal.h: tuned screen-on floors (JEITA/USB safety unchanged)")
+
+
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
     """Cherry-pick unmerged NativeMetal perf/stability PRs onto the pin."""
     _cherry_pick_pr_specs(
         repo, NATIVEMETAL_PERF_PRS, "NativeMetal", PINNED_SIBLINGS["NativeMetal"]
     )
     _apply_nativemetal_pr154(repo)
+    _apply_nativemetal_pr182(repo)
     _ensure_nativemetal_includes(repo)
+
+
+def _apply_nativemetal_pr182(repo: Path) -> None:
+    """Apply NativeMetal PR #182 runtime retry loop for pending IOSurface destroys."""
+    _git(repo, "fetch", "origin", "refs/pull/182/head")
+    fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+    if fetched != NATIVEMETAL_PR182_HEAD:
+        raise PatchError(
+            f"NativeMetal PR #182 head is {fetched}, expected "
+            f"{NATIVEMETAL_PR182_HEAD}; upstream PR moved, re-verify before building"
+        )
+    mm_path = repo / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
+    if not mm_path.is_file():
+        raise PatchError(f"NativeAdrenoMetalV2.mm not found at {mm_path}")
+    text = mm_path.read_text()
+    decl_new = "- (BOOL)_retryPendingDestroyIoSurfaceRoots:(uint32_t *)attempts deadline:(uint64_t *)deadlineNs;\n"
+    if decl_new in text:
+        print(f"NativeMetal PR #182 already applied")
+        return
+
+    replacements = (
+        (
+            "- (void)_reapPendingDestroyIoSurfaceRoots;\n",
+            "- (void)_reapPendingDestroyIoSurfaceRoots;\n" + decl_new,
+            1,
+            "_retryPendingDestroyIoSurfaceRoots declaration",
+        ),
+        (
+            "- (void)_reapPendingDestroyIoSurfaceRoots {\n",
+            "// Called with `_ioSurfaceRootCond` locked by an import that overlaps a root whose destroy answered PENDING. That answer does\n"
+            "// not only stand for work the GPU has yet to finish: while another thread submits or frees memory, a destroy is put off to\n"
+            "// a fence that did not exist when this thread waited for the GPU, so it can come again right after the wait. Nothing\n"
+            "// signals the condition when it ends. Retry until the deadline, and return NO once it has passed.\n"
+            "- (BOOL)_retryPendingDestroyIoSurfaceRoots:(uint32_t *)attempts deadline:(uint64_t *)deadlineNs {\n"
+            "    static constexpr uint64_t kLimitNs = 2000ULL * 1000ULL * 1000ULL;\n"
+            "    const uint64_t nowNs = nm_v2_uptime_ns();\n"
+            "    if (*attempts == 0u) *deadlineNs = nowNs + kLimitNs;\n"
+            "    if (nowNs >= *deadlineNs) return NO;\n"
+            "    const uint64_t remainingNs = *deadlineNs - nowNs;\n"
+            "    const uint32_t attempt = (*attempts)++;\n"
+            "    [_ioSurfaceRootCond unlock];\n"
+            "    if (attempt > 0u) {\n"
+            "        if (attempt > 1u) usleep(attempt < 10u ? 100u : 1000u);\n"
+            "        if (_dev) (void)nm_v2_device_wait_idle(_dev, remainingNs);\n"
+            "    }\n"
+            "    [self _reapPendingDestroyIoSurfaceRoots];\n"
+            "    [_ioSurfaceRootCond lock];\n"
+            "    return YES;\n"
+            "}\n\n"
+            "- (void)_reapPendingDestroyIoSurfaceRoots {\n",
+            1,
+            "_retryPendingDestroyIoSurfaceRoots implementation",
+        ),
+        (
+            "    BOOL reapedPendingLease = NO;\n"
+            "    BOOL waitedIdleForPendingLease = NO;\n",
+            "    uint32_t destroyRetries = 0u;\n"
+            "    uint64_t destroyDeadlineNs = 0ULL;\n",
+            2,
+            "destroy retry local variables",
+        ),
+        (
+            "            if (hasIdlePendingLease) {\n"
+            "                if (!reapedPendingLease) {\n"
+            "                    reapedPendingLease = YES;\n"
+            "                    [_ioSurfaceRootCond unlock];\n"
+            "                    [self _reapPendingDestroyIoSurfaceRoots];\n"
+            "                    [_ioSurfaceRootCond lock];\n"
+            "                    continue;\n"
+            "                }\n"
+            "                if (!waitedIdleForPendingLease && _dev) {\n"
+            "                    waitedIdleForPendingLease = YES;\n"
+            "                    NmV2Device *dev = _dev;\n"
+            "                    [_ioSurfaceRootCond unlock];\n"
+            "                    (void)nm_v2_device_wait_idle(dev, 2000000000ULL);\n"
+            "                    [self _reapPendingDestroyIoSurfaceRoots];\n"
+            "                    [_ioSurfaceRootCond lock];\n"
+            "                    continue;\n"
+            "                }\n",
+            "            if (hasIdlePendingLease) {\n"
+            "                if ([self _retryPendingDestroyIoSurfaceRoots:&destroyRetries deadline:&destroyDeadlineNs]) continue;\n",
+            2,
+            "hasIdlePendingLease retry loop",
+        ),
+    )
+
+    for old, new, expected, label in replacements:
+        count = text.count(old)
+        if count != expected:
+            raise PatchError(
+                f"NativeAdrenoMetalV2.mm: expected {expected} {label} anchor(s), found {count}"
+            )
+        text = text.replace(old, new)
+
+    mm_path.write_text(text)
+    print(f"applied NativeMetal PR #182 ({NATIVEMETAL_PR182_HEAD}) runtime retry loop")
 
 
 def _apply_nativemetal_pr154(repo: Path) -> None:
