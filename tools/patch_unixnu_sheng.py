@@ -274,6 +274,7 @@ def pin_checkouts(device_dir: Path) -> None:
     for name, commit in PINNED_SIBLINGS.items():
         _pin_checkout(siblings[name], commit, commit, name)
     _cherry_pick_device_prs(device_dir)
+    _strip_missing_sleep_sensor_hooks(device_dir)
     for rel_path, label, specs in DEVICE_SUBMODULE_PRS:
         sub_repo = device_dir / rel_path
         if not (sub_repo / ".git").exists():
@@ -369,6 +370,50 @@ def _cherry_pick_pr_specs(
 def _cherry_pick_device_prs(repo: Path) -> None:
     """Cherry-pick unmerged UniXNU-sheng PRs onto the v1.1.2 pin."""
     _cherry_pick_pr_specs(repo, DEVICE_PRS, "UniXNU-sheng", PINNED_DEVICE_COMMIT)
+
+
+def _strip_missing_sleep_sensor_hooks(device_dir: Path) -> None:
+    """Drop PR #408's unresolved weak_import calls to ALS/orient quiesce hooks.
+
+    Commit 7c0c78a drops obsolete armcpu_core_midr (required) but also calls
+    sheng_als_sleep_quiesce / sheng_orient_sleep_quiesce, which are not defined
+    in v1.1.2 + PR #408 and fail static arm64e.kernel linking.
+    """
+    path = device_dir / "package/ShengSleep.cpp"
+    if not path.is_file():
+        raise PatchError(f"ShengSleep.cpp not found at {path}")
+    text = path.read_text()
+    removals = (
+        (
+            'extern "C" void sheng_als_sleep_quiesce(int sleeping) __attribute__((weak_import));         // ShengAls.c\n'
+            'extern "C" void sheng_orient_sleep_quiesce(int sleeping) __attribute__((weak_import));      // ShengOrient.c\n',
+            1,
+            "sensor sleep quiesce declarations",
+        ),
+        (
+            "        if (sheng_als_sleep_quiesce) sheng_als_sleep_quiesce(1);\n"
+            "        if (sheng_orient_sleep_quiesce) sheng_orient_sleep_quiesce(1);\n",
+            1,
+            "sensor sleep quiesce suspend calls",
+        ),
+        (
+            "        if (sheng_orient_sleep_quiesce) sheng_orient_sleep_quiesce(0);\n"
+            "        if (sheng_als_sleep_quiesce) sheng_als_sleep_quiesce(0);\n",
+            2,
+            "sensor sleep quiesce resume calls",
+        ),
+    )
+    for block, expected_count, label in removals:
+        count = text.count(block)
+        if count != expected_count:
+            raise PatchError(
+                f"ShengSleep.cpp: expected {expected_count} {label}, found {count}"
+            )
+        text = text.replace(block, "")
+    if "sheng_als_sleep_quiesce" in text or "sheng_orient_sleep_quiesce" in text:
+        raise PatchError("ShengSleep.cpp: leftover sensor sleep quiesce reference")
+    path.write_text(text)
+    print("removed undefined ALS/orient sleep quiesce weak_import hooks from ShengSleep.cpp")
 
 
 def _apply_qcom_dwc3_pr9(repo: Path) -> None:
