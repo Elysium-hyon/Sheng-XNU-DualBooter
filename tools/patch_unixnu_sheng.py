@@ -210,7 +210,7 @@ def _git(repo: Path, *args: str) -> str:
     )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip().splitlines()
-        tail = detail[-1] if detail else f"exit {proc.returncode}"
+        tail = " | ".join(detail[-3:]) if detail else f"exit {proc.returncode}"
         raise PatchError(f"git -C {repo} {' '.join(args)} failed: {tail}")
     return proc.stdout.strip()
 
@@ -245,7 +245,7 @@ def _pin_checkout(repo: Path, fetch_ref: str, expected_commit: str, label: str) 
     if not (repo / ".git").exists():
         raise PatchError(f"cannot pin {label}: {repo} is not a git checkout")
     # actions/checkout clones are shallow; fetch just the pinned ref.
-    _git(repo, "fetch", "--depth", "1", "origin", fetch_ref)
+    _git(repo, "fetch", "--no-recurse-submodules", "--depth", "1", "origin", fetch_ref)
     # -f discards any patch from a previous run so reruns stay idempotent.
     _git(repo, "checkout", "-f", "--detach", "FETCH_HEAD")
     # checkout -f keeps untracked/ignored files from the workflow's initial
@@ -328,7 +328,7 @@ def _bump_nativetouchid(device_dir: Path) -> None:
     repo = device_dir / "drivers/NativeTouchID"
     if not (repo / ".git").exists():
         raise PatchError(f"NativeTouchID submodule not found at {repo}")
-    _git(repo, "fetch", "--depth", "1", "origin",
+    _git(repo, "fetch", "--no-recurse-submodules", "--depth", "1", "origin",
          PINNED_NATIVETOUCHID_COMMIT)
     _git(repo, "checkout", "-f", "--detach", "FETCH_HEAD")
     _git(repo, "reset", "--hard", "HEAD")
@@ -350,7 +350,7 @@ def _cherry_pick_pr_specs(
 ) -> None:
     """Cherry-pick verified single- or multi-commit PR specs onto repo."""
     for number, expected_head, commits in specs:
-        _git(repo, "fetch", "origin", f"refs/pull/{number}/head")
+        _git(repo, "fetch", "--no-recurse-submodules", "origin", f"refs/pull/{number}/head")
         fetched = _git(repo, "rev-parse", "FETCH_HEAD")
         if fetched != expected_head:
             raise PatchError(
@@ -443,7 +443,7 @@ def _apply_qcom_dwc3_pr9(repo: Path) -> None:
     """Apply QcomDwc3 PR #9 repeater suspend/resume hooks onto pinned 61dec8a."""
     if not (repo / ".git").exists():
         raise PatchError(f"QcomDwc3 submodule not found at {repo}")
-    _git(repo, "fetch", "origin", "refs/pull/9/head")
+    _git(repo, "fetch", "--no-recurse-submodules", "origin", "refs/pull/9/head")
     fetched = _git(repo, "rev-parse", "FETCH_HEAD")
     if fetched != QCOM_DWC3_PR9_HEAD:
         raise PatchError(
@@ -584,7 +584,7 @@ def _require_fingerprint_ta(device_dir: Path) -> None:
 
 def _apply_unixnu_pr465(repo: Path) -> None:
     """Apply UniXNU PR #465 (uncached DRAM as Normal non-cacheable) after #464."""
-    _git(repo, "fetch", "origin", "refs/pull/465/head")
+    _git(repo, "fetch", "--no-recurse-submodules", "origin", "refs/pull/465/head")
     fetched = _git(repo, "rev-parse", "FETCH_HEAD")
     if fetched != UNIXNU_PR465_HEAD:
         raise PatchError(
@@ -758,7 +758,7 @@ def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
 
 def _apply_nativemetal_pr182(repo: Path) -> None:
     """Apply NativeMetal PR #182 runtime retry loop for pending IOSurface destroys."""
-    _git(repo, "fetch", "origin", "refs/pull/182/head")
+    _git(repo, "fetch", "--no-recurse-submodules", "origin", "refs/pull/182/head")
     fetched = _git(repo, "rev-parse", "FETCH_HEAD")
     if fetched != NATIVEMETAL_PR182_HEAD:
         raise PatchError(
@@ -854,7 +854,7 @@ def _apply_nativemetal_pr182(repo: Path) -> None:
 
 def _apply_nativemetal_pr154(repo: Path) -> None:
     """Apply NativeMetal PR #154 alongside PR #152 without dropping either cache."""
-    _git(repo, "fetch", "origin", "refs/pull/154/head")
+    _git(repo, "fetch", "--no-recurse-submodules", "origin", "refs/pull/154/head")
     fetched = _git(repo, "rev-parse", "FETCH_HEAD")
     if fetched != NATIVEMETAL_PR154_HEAD:
         raise PatchError(
