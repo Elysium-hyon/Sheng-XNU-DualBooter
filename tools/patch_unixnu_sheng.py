@@ -832,26 +832,112 @@ def _patch_perf_and_power_defaults(device_dir: Path) -> None:
         wifi_path.write_text(wtext)
     print("patched WifiProbe.cpp: wifi-aspm=1 default")
 
-    edge_path = device_dir / "patches/xnu-12377/zzzzzzzzzzz-sheng-edge-matrix.patch"
+    edge_path = device_dir / "patches/xnu-12377/sheng-edge-prime-cpu.patch"
     if not edge_path.is_file():
-        raise PatchError(f"zzzzzzzzzzz-sheng-edge-matrix.patch not found at {edge_path}")
+        raise PatchError(f"sheng-edge-prime-cpu.patch not found at {edge_path}")
     etext = edge_path.read_text()
     edge_old = (
-        '+\tuint32_t sheng_edge_pe_spill = 0;\n'
-        '+\tPE_parse_boot_argn("edge-pe-spill", &sheng_edge_pe_spill, sizeof(sheng_edge_pe_spill));'
+        "+\tif (sheng_edge_gold_spill_e == 0 ||\n"
+        "+\t    p_pset == PROCESSOR_SET_NULL ||\n"
+        "+\t    p_pset->pset_type != PSET_AMP_P ||\n"
+        "+\t    thread->sched_pri >= BASEPRI_RTQUEUES ||\n"
+        "+\t    !sheng_sched_has_active_gpu_render()) {\n"
+        "+\t\treturn false;\n"
+        "+\t}\n"
+        "+\tconst uint64_t rec_mask = os_atomic_load(&p_pset->recommended_bitmask, relaxed);\n"
+        "+\tconst int rec_cpus = bit_count(rec_mask);\n"
+        "+\tif (rec_cpus <= 0 || rec_cpus > 4 || (rec_mask & (1ULL << 6)) != 0) {\n"
+        "+\t\treturn false;\n"
+        "+\t}"
     )
     edge_new = (
-        '+\tuint32_t sheng_edge_pe_spill = 1;\n'
-        '+\tPE_parse_boot_argn("edge-pe-spill", &sheng_edge_pe_spill, sizeof(sheng_edge_pe_spill));'
+        "+\tif (sheng_edge_gold_spill_e == 0 ||\n"
+        "+\t    p_pset == PROCESSOR_SET_NULL ||\n"
+        "+\t    p_pset->pset_type != PSET_AMP_P ||\n"
+        "+\t    thread->sched_pri >= BASEPRI_RTQUEUES ||\n"
+        "+\t    false) {\n"
+        "+\t\treturn false;\n"
+        "+\t}\n"
+        "+\tconst uint64_t rec_mask = os_atomic_load(&p_pset->recommended_bitmask, relaxed);\n"
+        "+\tconst int rec_cpus = bit_count(rec_mask);\n"
+        "+\tif (rec_cpus <= 0) {\n"
+        "+\t\treturn false;\n"
+        "+\t}"
     )
+    if edge_old.count("\n") != edge_new.count("\n"):
+        raise PatchError("sheng-edge-prime-cpu.patch replacement line count mismatch")
     if edge_new not in etext:
         if etext.count(edge_old) != 1:
             raise PatchError(
-                f"zzzzzzzzzzz-sheng-edge-matrix.patch: expected edge-pe-spill anchor once, found {etext.count(edge_old)}"
+                f"sheng-edge-prime-cpu.patch: expected gold spill anchor once, found {etext.count(edge_old)}"
             )
         etext = etext.replace(edge_old, edge_new, 1)
         edge_path.write_text(etext)
-    print("patched zzzzzzzzzzz-sheng-edge-matrix.patch: edge-pe-spill=1 default")
+    print("patched sheng-edge-prime-cpu.patch: safe role==0-only A510 spill (edge-pe-spill remains 0)")
+
+    cpu_mem_old = (
+        "                      (gGameKneeEnabled && gameKneeActive) ? 1 : 0, pHotMc, gMemThermalActive,\n"
+        "                      effPressure, policy.mem_bcm_max_tier)"
+    )
+    cpu_mem_new = (
+        "                      (gGameKneeEnabled && gameKneeActive) ? 1 : 0, pHotMc, gMemThermalActive,\n"
+        "                      effPressure >= 3u ? effPressure : 0u, policy.mem_bcm_max_tier)"
+    )
+    ctext = cpu_path.read_text()
+    if cpu_mem_new not in ctext:
+        if ctext.count(cpu_mem_old) != 1:
+            raise PatchError(
+                f"CpuFreqProbe.cpp: expected mem_bcm effPressure anchor once, found {ctext.count(cpu_mem_old)}"
+            )
+        ctext = ctext.replace(cpu_mem_old, cpu_mem_new, 1)
+        cpu_path.write_text(ctext)
+    print("patched CpuFreqProbe.cpp: gate mem_bcm effPressure cap to thermal_level >= 3")
+
+    sched_path = device_dir / "package/display/ShengDpu9Sched.inc"
+    if not sched_path.is_file():
+        raise PatchError(f"ShengDpu9Sched.inc not found at {sched_path}")
+    stext = sched_path.read_text()
+    sched_old = (
+        "        if (e1HaveSurf && &native_adreno_ring_done_lockfree != nullptr) {\n"
+        "            uint32_t lfDone[2] = {0, 0}, lfEpoch = 0;\n"
+        "            if (native_adreno_ring_done_lockfree(lfDone, &lfEpoch) &&\n"
+        "                lfEpoch != ml->desktopGrant.recoveryEpoch)\n"
+        "                return false;\n"
+        "        }\n"
+        "        const uint64_t now = mach_absolute_time();\n"
+        "        if (now >= ml->desktopGrant.protectUntilAbs) {\n"
+        "            if (outBudgetExpired) *outBudgetExpired = true;\n"
+        "            return false;\n"
+        "        }"
+    )
+    sched_new = (
+        "        bool lfReady = false;\n"
+        "        if (e1HaveSurf && &native_adreno_ring_done_lockfree != nullptr) {\n"
+        "            uint32_t lfDone[2] = {0, 0}, lfEpoch = 0;\n"
+        "            if (native_adreno_ring_done_lockfree(lfDone, &lfEpoch)) {\n"
+        "                if (lfEpoch != ml->desktopGrant.recoveryEpoch)\n"
+        "                    return false;\n"
+        "                if (gopSurfaceFence && !(e1Flags & ((1u << 0) | (1u << 4))) &&\n"
+        "                    (e1SurfTarget[0] != 0u || e1SurfTarget[1] != 0u) &&\n"
+        "                    (e1SurfTarget[0] == 0u || int32_t(lfDone[0] - e1SurfTarget[0]) >= 0) &&\n"
+        "                    (e1SurfTarget[1] == 0u || int32_t(lfDone[1] - e1SurfTarget[1]) >= 0))\n"
+        "                    lfReady = true;\n"
+        "            }\n"
+        "        }\n"
+        "        const uint64_t now = mach_absolute_time();\n"
+        "        if (!lfReady && now >= ml->desktopGrant.protectUntilAbs) {\n"
+        "            if (outBudgetExpired) *outBudgetExpired = true;\n"
+        "            return false;\n"
+        "        }"
+    )
+    if sched_new not in stext:
+        if stext.count(sched_old) != 1:
+            raise PatchError(
+                f"ShengDpu9Sched.inc: expected desktop grant expiry anchor once, found {stext.count(sched_old)}"
+            )
+        stext = stext.replace(sched_old, sched_new, 1)
+        sched_path.write_text(stext)
+    print("patched ShengDpu9Sched.inc: keep already-finished desktop GPU frames on cursor arrival")
 
 
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
@@ -862,6 +948,122 @@ def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
     _apply_nativemetal_pr154(repo)
     _apply_nativemetal_pr182(repo)
     _ensure_nativemetal_includes(repo)
+    _patch_nativemetal_a740_perf(repo)
+
+
+def _patch_nativemetal_a740_perf(repo: Path) -> None:
+    """Enable A740 SYSMEM fast paths, macOS GMEM clear UBWC, and preamble consts."""
+    bb_path = repo / "rust/metal-plan/src/batch_builder.rs"
+    if not bb_path.is_file():
+        raise PatchError(f"batch_builder.rs not found at {bb_path}")
+    bb_text = bb_path.read_text()
+    bb_replacements = (
+        (
+            "use native_metal_schema::{attachment_flags, ImageLayout, PixelFormat, ADRENO750_CHIP_ID};",
+            "use native_metal_schema::{attachment_flags, ImageLayout, PixelFormat, ADRENO740_CHIP_ID, ADRENO750_CHIP_ID};",
+            "ADRENO740_CHIP_ID import",
+        ),
+        (
+            "    if chip_id == ADRENO750_CHIP_ID\n"
+            "        && draw_count == 1\n"
+            "        && tiles > 1",
+            "    if (chip_id == ADRENO750_CHIP_ID || chip_id == ADRENO740_CHIP_ID)\n"
+            "        && draw_count == 1\n"
+            "        && tiles > 1",
+            "A740 1-draw multi-tile SYSMEM",
+        ),
+        (
+            "            if rp.render_width <= 256\n"
+            "                && rp.render_height <= 128\n"
+            "                && pass_pixels <= 12_288\n"
+            "                && draw_count >= 1\n"
+            "                && draw_count <= 2\n"
+            "            {\n"
+            "                return true;\n"
+            "            }",
+            "            if chip_id == ADRENO740_CHIP_ID\n"
+            "                && pass_pixels <= 196_608\n"
+            "                && draw_count >= 1\n"
+            "                && draw_count <= 6\n"
+            "            {\n"
+            "                return true;\n"
+            "            }\n"
+            "            if rp.render_width <= 256\n"
+            "                && rp.render_height <= 128\n"
+            "                && pass_pixels <= 12_288\n"
+            "                && draw_count >= 1\n"
+            "                && draw_count <= 2\n"
+            "            {\n"
+            "                return true;\n"
+            "            }",
+            "A740 small UI SYSMEM cap",
+        ),
+    )
+    bb_changed = False
+    for old, new, label in bb_replacements:
+        if new in bb_text:
+            continue
+        if bb_text.count(old) != 1:
+            raise PatchError(f"batch_builder.rs: expected {label} anchor once, found {bb_text.count(old)}")
+        bb_text = bb_text.replace(old, new, 1)
+        bb_changed = True
+    if bb_changed:
+        bb_path.write_text(bb_text)
+    print("patched batch_builder.rs: enabled A740 1-draw multi-tile & small UI SYSMEM fast paths")
+
+    em_path = repo / "cpp/pm4-a740/src/emitter.cpp"
+    if not em_path.is_file():
+        raise PatchError(f"emitter.cpp not found at {em_path}")
+    em_text = em_path.read_text()
+    em_old = (
+        '        const char *env = std::getenv("NATIVE_METAL_ENABLE_A740_GMEM_CLEAR_UBWC");\n'
+        "        if (env && env[0] != '\\0') return env[0] != '0';\n"
+        "#if defined(TARGET_OS_IOS) && TARGET_OS_IOS\n"
+        "        return true;\n"
+        "#else\n"
+        "        return false;\n"
+        "#endif"
+    )
+    em_new = (
+        '        const char *env = std::getenv("NATIVE_METAL_ENABLE_A740_GMEM_CLEAR_UBWC");\n'
+        "        if (env && env[0] != '\\0') return env[0] != '0';\n"
+        "        return true;"
+    )
+    if em_new not in em_text:
+        if em_text.count(em_old) != 1:
+            raise PatchError(
+                f"emitter.cpp: expected a740_gmem_clear_ubwc_enabled anchor once, found {em_text.count(em_old)}"
+            )
+        em_text = em_text.replace(em_old, em_new, 1)
+        em_path.write_text(em_text)
+    print("patched emitter.cpp: enabled macOS A740 GMEM clear UBWC by default")
+
+    air_path = repo / "cpp/air-to-nir/src/air_to_nir_cabi.cpp"
+    if not air_path.is_file():
+        raise PatchError(f"air_to_nir_cabi.cpp not found at {air_path}")
+    air_text = air_path.read_text()
+    air_old = (
+        "    if (!preamble_consts_disabled() &&\n"
+        "        (chip_id == NM_AIR_CHIP_ADRENO_750 ||\n"
+        "         (chip_id == NM_AIR_CHIP_ADRENO_740 && a740_preamble_consts_enabled()))) {\n"
+        "        ctx->dev_info_gfx.props.load_shader_consts_via_preamble = true;\n"
+        "    }"
+    )
+    air_new = (
+        "    if (!preamble_consts_disabled() &&\n"
+        "        (chip_id == NM_AIR_CHIP_ADRENO_750 ||\n"
+        "         chip_id == NM_AIR_CHIP_ADRENO_740)) {\n"
+        "        ctx->dev_info_gfx.props.load_shader_consts_via_preamble = true;\n"
+        "    }"
+    )
+    if air_new not in air_text:
+        if air_text.count(air_old) != 1:
+            raise PatchError(
+                f"air_to_nir_cabi.cpp: expected preamble consts anchor once, found {air_text.count(air_old)}"
+            )
+        air_text = air_text.replace(air_old, air_new, 1)
+        air_path.write_text(air_text)
+    print("patched air_to_nir_cabi.cpp: enabled load_shader_consts_via_preamble on A740 by default")
 
 
 def _apply_nativemetal_pr182(repo: Path) -> None:
@@ -1245,6 +1447,12 @@ def patch_board_text(text: str, first_lba: int, last_lba: int, data_gib: int) ->
         raise PatchError("board.toml: expected fixed AKS args anchor exactly once")
     text = text.replace(aks_anchor, aks_repair, 1)
     print("patched AKS args for account repair: omit aks-sls, aks-keybag=0")
+    tb_old = '"ca-triple-buffer=1"'
+    tb_new = '"ca-triple-buffer=0"'
+    if text.count(tb_old) != 1:
+        raise PatchError(f"board.toml: expected {tb_old} once, found {text.count(tb_old)}")
+    text = text.replace(tb_old, tb_new, 1)
+    print("patched board.toml: ca-triple-buffer=0 to remove forced +2 frame latency")
     return text
 
 
