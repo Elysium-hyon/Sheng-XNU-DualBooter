@@ -46,26 +46,138 @@ PINNED_SIBLINGS = {
     "NativeMetal": "2ff51c48d99817a3ae586108388e8a3af4cd219b",
 }
 
-# Unmerged upstream NativeMetal perf PRs cherry-picked onto the pin for
-# private use (stutter mitigation). Each PR is a single non-merge commit
-# based on 19d7e705; heads are verified before cherry-picking and any
-# conflict fails the build loudly instead of silently dropping the fix.
+# Unmerged upstream NativeMetal perf/stability PRs cherry-picked onto the pin
+# for private use. Each entry is (pr_number, expected_head_sha, (commits...)).
+# Heads are verified before cherry-picking and any conflict fails the build
+# loudly instead of silently dropping the fix.
 #   #142 GMEM clear UBWC on-chip by default (+fillrate, hardware verified)
 #   #147 TILE6_3 mipmaps / Shared SR tiling / Shared RT UBWC on A740
 #   #152 bounded in-memory IR3 shader cache for sandboxed processes
+#   #175 order overlapping framebuffer reads in SYSMEM draws on A740
+#   #179 stacked series (#174 + #178 + #179): bound CPU write records and break
+#        command buffer cycles, YCbCr reentry fix, reclaim BOs/heaps/imports
+#   #176 keep cached reads of unrelated resources after a write in metal-plan
 NATIVEMETAL_PERF_PRS = (
-    (142, "840d6560563cf90d32e596d785f5ca6a8b8cc5b2"),
-    (147, "5a32cad5fb8706d35358a2aabf78778d5d554142"),
-    (152, "a8456beef29a1b04f1ed015f06293a5632dea2cb"),
+    (142, "840d6560563cf90d32e596d785f5ca6a8b8cc5b2", ("840d6560563cf90d32e596d785f5ca6a8b8cc5b2",)),
+    (147, "5a32cad5fb8706d35358a2aabf78778d5d554142", ("5a32cad5fb8706d35358a2aabf78778d5d554142",)),
+    (152, "a8456beef29a1b04f1ed015f06293a5632dea2cb", ("a8456beef29a1b04f1ed015f06293a5632dea2cb",)),
+    (175, "1f08f503e9c1686bc53a94c2a0dd35ecce80ccf6", ("1f08f503e9c1686bc53a94c2a0dd35ecce80ccf6",)),
+    (
+        179,
+        "812805edc43e76afd62a36a39bc05d776ab5be21",
+        (
+            "f2a7c28091af308a973a1e72e8535afae9efff92",  # #174
+            "d47ada9d3f19dcfb97ca75c8d09ac3a94deb6d7b",  # #178
+            "812805edc43e76afd62a36a39bc05d776ab5be21",  # #179
+        ),
+    ),
+    (176, "3cc4fe9bc65ad9060793ee757309f7119ab78160", ("3cc4fe9bc65ad9060793ee757309f7119ab78160",)),
 )
 
-# Unmerged UniXNU-sheng PR #403 (cursor swap coalescing, fixes #366):
-# cursor-only swaps starve queued desktop swaps, pinning content present
-# rate. Single commit based on the v1.1.2 pin; hardware verified on
-# sheng 12 GiB. Head verified before cherry-picking; conflict fails loud.
-DEVICE_PRS = (
-    (403, "f93d6bdb02812a894488bd65d78d4d4e2f192213"),
+# NativeMetal PR #154 (Mesa 85fda ir3 opts + async no-fsync disk shader cache)
+# has one small overlap with PR #152 in NativeAdrenoMetalV2.mm, so apply its
+# three non-conflicting files verbatim and splice the async queue block while
+# preserving #152's in-memory AIR cache store.
+NATIVEMETAL_PR154_HEAD = "8558ee139539c2cf3757bc4460faa2cb015e142a"
+NATIVEMETAL_PR154_FILES = (
+    "cpp/air-to-nir/src/air_cache.cpp",
+    "objc/NativeAdrenoMetalV2/NativeMetalPsoCache.hpp",
+    "patches/mesa-85fda-ir3-opt.patch",
 )
+
+# Unmerged UniXNU-sheng Batch 1 PRs (code commits only; skip porting.toml-only
+# doc commits to avoid needless merge conflicts). Each entry is
+# (pr_number, expected_head_sha, (commits...)).
+#   #406 keep content moving while cursor updates (replaces #403)
+#   #408 complete sheng platform-sleep power stack (16 code commits)
+#   #409 publish AppleSmartBatteryPack and bank data for powerd
+#   #373 wake display on power key when panel is already dark (2 code commits)
+#   #378 bind AppleCredentialManager via kernel symbols (2 code commits)
+DEVICE_PRS = (
+    (406, "560727df128e62689394291aec23551df0a2065d", ("fce39e4f40de622d16bc044e876254b6214143f3",)),
+    (
+        408,
+        "f2fb2f282437f0b2a0429e8857b07e20892c94a9",
+        (
+            "932aa307e4bfb7b87a94b36e4eb97bd14a295deb",
+            "89877d357339f58294bf185c5938e64f14d0bac7",
+            "4ac6650224f27ab7fe44ede221fafd0d5a2cb2a2",
+            "71b840579ab037a0ffc5ca9e571dd82ffb047579",
+            "56f6ed847a1149478a12023e04961e6ca6ca6dc2",
+            "8f9561ad115f7dfe2c3af3dfffb8b53a1589ce06",
+            "96a08cf6e3e0f0f804f95ba0f81bfdd1def365f5",
+            "00919b89cffa7a6cdc709b3df5a970b8bc4c6a40",
+            "bee99683f7f1be127030c95cddb541ac34d0e2d8",
+            "69fa78c290fb8e6bf31801d0ab2d31ac16de8f10",
+            "d8c19d02c85a86c811964ef93e965d5b6d3ea690",
+            "2b6695baa7966d425a00f6317f3b6ed55b48fb6a",
+            "f8fdf5a44d9174b8e692217d174948de1b797fa8",
+            "662a42c99840ddd32b29eed38df4931d939fc6d9",
+            "473f77754d866aa71ec348691910fa98d22e3b08",
+            "9fd70caff8a037b4aaf881646ed20ae512028204",
+        ),
+    ),
+    (409, "9ab1f0c2c829762fb9d916805a3fa4db4624e999", ("787e946cbed3d069a59d6dfbb045a721c772afbe",)),
+    (
+        373,
+        "89e07b865f7e87733406043a35e93e52b8b75633",
+        (
+            "6aeb0ac788c37579869d532e1a7071da96a22b0e",
+            "89e07b865f7e87733406043a35e93e52b8b75633",
+        ),
+    ),
+    (
+        378,
+        "f381d0c81765a6976e0eb7d7d7fc7e79544e1d13",
+        (
+            "67a3a6a768fe883c5ef6237ee609a13f1dcc3cf9",
+            "f381d0c81765a6976e0eb7d7d7fc7e79544e1d13",
+        ),
+    ),
+)
+
+# Companion submodule PRs required by UniXNU-sheng PR #408.
+DEVICE_SUBMODULE_PRS = (
+    (
+        "drivers/Ath12kWifi",
+        "Ath12kWifi",
+        (
+            (
+                35,
+                "6f50d56d20afcd9be2131b50516474ac4fc042e1",
+                (
+                    "5f67665ea14306000671aeda4b7103eff4370f3b",
+                    "3593e72e4355dec3a7e6e4c55bb9fda062a6bed2",
+                    "baa85520d79b7081b37510eea1fa1421626c5f3a",
+                    "a65ed09ae2705c76bc327b226566bb407d9b5e12",
+                    "6f50d56d20afcd9be2131b50516474ac4fc042e1",
+                ),
+            ),
+        ),
+    ),
+    (
+        "drivers/ShengUfs",
+        "ShengUfs",
+        (
+            (32, "f8c9f3758cbe7a3f85aac1d0f7ff1a312f4c8ca6", ("f8c9f3758cbe7a3f85aac1d0f7ff1a312f4c8ca6",)),
+        ),
+    ),
+)
+
+UNIXNU_SUBMODULE_PRS = (
+    (
+        "drivers/ArmCpu",
+        "ArmCpu",
+        (
+            (19, "2194370f7eec23847ae079b209cede4ebee54a4b", ("2194370f7eec23847ae079b209cede4ebee54a4b",)),
+        ),
+    ),
+)
+
+# QcomDwc3 PR #9 (USB eUSB2 repeater rail suspend/resume for #408) is based on
+# a different parent commit after qcom_dwc3_host_load(), so insert its verbatim
+# 55-line block using an exact anchor check.
+QCOM_DWC3_PR9_HEAD = "8c427270bb09c2b89963d4041ccb5a8dd177f003"
 
 # NativeTouchID submodule bump past the v1.1.2 gitlink (efd6177d):
 # 2ccaa14c adds only docs plus fix/enroll-default-finger-name (first
@@ -136,6 +248,17 @@ def pin_checkouts(device_dir: Path) -> None:
     for name, commit in PINNED_SIBLINGS.items():
         _pin_checkout(siblings[name], commit, commit, name)
     _cherry_pick_device_prs(device_dir)
+    for rel_path, label, specs in DEVICE_SUBMODULE_PRS:
+        sub_repo = device_dir / rel_path
+        if not (sub_repo / ".git").exists():
+            raise PatchError(f"{label} submodule not found at {sub_repo}")
+        _cherry_pick_pr_specs(sub_repo, specs, label, f"{label} pinned")
+    _apply_qcom_dwc3_pr9(device_dir / "drivers/QcomDwc3")
+    for rel_path, label, specs in UNIXNU_SUBMODULE_PRS:
+        sub_repo = siblings["UniXNU"] / rel_path
+        if not (sub_repo / ".git").exists():
+            raise PatchError(f"{label} submodule not found at {sub_repo}")
+        _cherry_pick_pr_specs(sub_repo, specs, label, f"{label} pinned")
     _require_fingerprint_ta(device_dir)
     _cherry_pick_nativemetal_perf_prs(siblings["NativeMetal"])
 
@@ -159,34 +282,141 @@ def _bump_nativetouchid(device_dir: Path) -> None:
     print(f"pinned NativeTouchID to {PINNED_NATIVETOUCHID_COMMIT}")
 
 
-def _cherry_pick_device_prs(repo: Path) -> None:
-    """Cherry-pick unmerged UniXNU-sheng PRs onto the v1.1.2 pin."""
-    for number, head in DEVICE_PRS:
+def _cherry_pick_pr_specs(
+    repo: Path,
+    specs: tuple[tuple[int, str, tuple[str, ...]], ...],
+    repo_label: str,
+    base_label: str,
+) -> None:
+    """Cherry-pick verified single- or multi-commit PR specs onto repo."""
+    for number, expected_head, commits in specs:
         _git(repo, "fetch", "origin", f"refs/pull/{number}/head")
         fetched = _git(repo, "rev-parse", "FETCH_HEAD")
-        if fetched != head:
+        if fetched != expected_head:
             raise PatchError(
-                f"UniXNU-sheng PR #{number} head is {fetched}, expected "
-                f"{head}; upstream PR moved, re-verify before building"
+                f"{repo_label} PR #{number} head is {fetched}, expected "
+                f"{expected_head}; upstream PR moved, re-verify before building"
             )
-        parents = _git(repo, "rev-list", "--parents", "-n", "1", head).split()
-        if len(parents) != 2:
-            raise PatchError(
-                f"UniXNU-sheng PR #{number} head {head} has "
-                f"{len(parents) - 1} parents; expected a single non-merge commit"
-            )
-        try:
-            _git(repo, "-c", "user.name=dualbooter", "-c",
-                 "user.email=dualbooter@localhost", "cherry-pick", head)
-        except PatchError:
-            subprocess.run(["git", "-C", str(repo), "cherry-pick", "--abort"],
-                           capture_output=True, text=True)
-            raise PatchError(
-                f"cherry-picking UniXNU-sheng PR #{number} ({head}) onto "
-                f"{PINNED_DEVICE_COMMIT} conflicted; refusing to build "
-                "without it"
-            )
-        print(f"cherry-picked UniXNU-sheng PR #{number} ({head})")
+        for commit in commits:
+            if commit != expected_head:
+                proc = subprocess.run(
+                    ["git", "-C", str(repo), "merge-base", "--is-ancestor", commit, expected_head],
+                    capture_output=True, text=True,
+                )
+                if proc.returncode != 0:
+                    raise PatchError(
+                        f"{repo_label} PR #{number} commit {commit} is not an "
+                        f"ancestor of {expected_head}"
+                    )
+            parents = _git(repo, "rev-list", "--parents", "-n", "1", commit).split()
+            if len(parents) != 2:
+                raise PatchError(
+                    f"{repo_label} PR #{number} commit {commit} has "
+                    f"{len(parents) - 1} parents; expected a single non-merge commit"
+                )
+            try:
+                _git(repo, "-c", "user.name=dualbooter", "-c",
+                     "user.email=dualbooter@localhost", "cherry-pick", commit)
+            except PatchError:
+                subprocess.run(["git", "-C", str(repo), "cherry-pick", "--abort"],
+                               capture_output=True, text=True)
+                raise PatchError(
+                    f"cherry-picking {repo_label} PR #{number} ({commit}) onto "
+                    f"{base_label} conflicted; refusing to build without it"
+                )
+        print(
+            f"cherry-picked {repo_label} PR #{number} "
+            f"({len(commits)} commit(s), head {expected_head})"
+        )
+
+
+def _cherry_pick_device_prs(repo: Path) -> None:
+    """Cherry-pick unmerged UniXNU-sheng PRs onto the v1.1.2 pin."""
+    _cherry_pick_pr_specs(repo, DEVICE_PRS, "UniXNU-sheng", PINNED_DEVICE_COMMIT)
+
+
+def _apply_qcom_dwc3_pr9(repo: Path) -> None:
+    """Apply QcomDwc3 PR #9 repeater suspend/resume hooks onto pinned 61dec8a."""
+    if not (repo / ".git").exists():
+        raise PatchError(f"QcomDwc3 submodule not found at {repo}")
+    _git(repo, "fetch", "origin", "refs/pull/9/head")
+    fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+    if fetched != QCOM_DWC3_PR9_HEAD:
+        raise PatchError(
+            f"QcomDwc3 PR #9 head is {fetched}, expected {QCOM_DWC3_PR9_HEAD}; "
+            "upstream PR moved, re-verify before building"
+        )
+    path = repo / "QcomDwc3.cpp"
+    if not path.is_file():
+        raise PatchError(f"QcomDwc3.cpp not found at {path}")
+    text = path.read_text()
+    if "extern \"C\" void qcom_dwc3_repeater_resume(void)" in text:
+        print("QcomDwc3 PR #9 already applied")
+        return
+    anchor = 'extern "C" void qcom_dwc3_host_load(int result) {native_usb_stats[46] = (uint32_t)result << 16;}\n'
+    if text.count(anchor) != 1:
+        raise PatchError(
+            f"QcomDwc3.cpp: expected qcom_dwc3_host_load anchor once, found {text.count(anchor)}"
+        )
+    addition = (
+        '\n'
+        'extern "C" int qcom_pmgr_vrm_vote(const char *name, uint32_t client_id, uint32_t mv, uint8_t mode, int enable, int allow_sleep_drop) __attribute__((weak_import));\n'
+        'extern "C" void native_wifi_logf(int level, const char *fmt, ...) __attribute__((weak_import));\n'
+        '\n'
+        'static bool usbLd15Vote(bool enable) {\n'
+        '    if (qcom_pmgr_vrm_vote) {\n'
+        '        const int rc = qcom_pmgr_vrm_vote("ldob15", 3u /* SHENG_PMGR_CLIENT_USB */, 1800u, 7u, enable ? 1 : 0, 0);\n'
+        '        if (native_wifi_logf) native_wifi_logf(6, "usb: ldob15 vote %d rc=%d", enable ? 1 : 0, rc);\n'
+        '        return rc == 0;\n'
+        '    }\n'
+        '    uint8_t *db = static_cast<uint8_t *>(IOMallocData(kCmdDbSize));\n'
+        '    if (!db) return false;\n'
+        '    Region dbw = {}, rsc = {};\n'
+        '    bool ok = mapRegion(dbw, kCmdDb, kCmdDbSize) && mapRegion(rsc, kRsc, 0x10000);\n'
+        '    if (ok) {\n'
+        '        for (uint32_t i = 0; i < kCmdDbSize; i += 4) {const uint32_t w = dbw.va[i / 4]; memcpy(db + i, &w, 4);}\n'
+        '        QcomRpmhResource res;\n'
+        '        if (qcom_cmd_db_find(db, kCmdDbSize, "ldob15", &res)) ok = false;\n'
+        '        if (ok) {\n'
+        '            const QcomRscLayout layout = qcom_rsc_layout(rsc.va[0]);\n'
+        '            AppsSmmuLock guard;\n'
+        '            auto send = [&](uint32_t address, uint32_t value) {\n'
+        '                QcomRpmhWrite writes[16];\n'
+        '                const unsigned n = qcom_rpmh_active_request(&layout, kOwnedTcs, &address, &value, 1, writes, 16);\n'
+        '                for (unsigned i = 0; i < n; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;\n'
+        '                IOSleep(2);\n'
+        '                const unsigned m = qcom_rpmh_finish(&layout, kOwnedTcs, writes, 16);\n'
+        '                for (unsigned i = 0; i < m; ++i) rsc.va[(0xd00 + writes[i].offset) / 4] = writes[i].value;\n'
+        '            };\n'
+        '            if (enable) {\n'
+        '                send(res.address + 8, 7);\n'
+        '                send(res.address, 1800);\n'
+        '            }\n'
+        '            send(res.address + 4, enable ? 1u : 0u);\n'
+        '        }\n'
+        '    }\n'
+        '    if (dbw.map) dbw.map->release();\n'
+        '    if (rsc.map) rsc.map->release();\n'
+        '    IOFreeData(db, kCmdDbSize);\n'
+        '    return ok;\n'
+        '}\n'
+        '\n'
+        'extern "C" void qcom_dwc3_repeater_suspend(void) {\n'
+        '    if (!gGcc.va || !gPhy.va) return;\n'
+        '    (void)usbLd15Vote(false);\n'
+        '}\n'
+        '\n'
+        'extern "C" void qcom_dwc3_repeater_resume(void) {\n'
+        '    if (!gGcc.va || !gPhy.va) return;\n'
+        '    const bool rail = usbLd15Vote(true);\n'
+        '    const bool host = gCoreRole == kRoleHost;\n'
+        '    const bool rep = repeater(true, host);\n'
+        '    resetAndInitEusb2Phy();\n'
+        '    if (native_wifi_logf) native_wifi_logf(6, "usb: cold resume ld15=%d repeater=%d host=%d", rail ? 1 : 0, rep ? 1 : 0, host ? 1 : 0);\n'
+        '}\n'
+    )
+    path.write_text(text.replace(anchor, anchor + addition, 1))
+    print(f"applied QcomDwc3 PR #9 ({QCOM_DWC3_PR9_HEAD}) via exact anchor")
 
 
 def _require_fingerprint_ta(device_dir: Path) -> None:
@@ -249,35 +479,151 @@ def _require_fingerprint_ta(device_dir: Path) -> None:
 
 
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
-    """Cherry-pick unmerged NativeMetal perf PRs onto the pinned checkout."""
-    for number, head in NATIVEMETAL_PERF_PRS:
-        # Full fetch (not shallow): cherry-pick needs the PR commit's parent.
-        _git(repo, "fetch", "origin", f"refs/pull/{number}/head")
-        fetched = _git(repo, "rev-parse", "FETCH_HEAD")
-        if fetched != head:
-            raise PatchError(
-                f"NativeMetal PR #{number} head is {fetched}, expected {head}; "
-                "upstream PR moved, re-verify before building"
-            )
-        parents = _git(repo, "rev-list", "--parents", "-n", "1", head).split()
-        if len(parents) != 2:
-            raise PatchError(
-                f"NativeMetal PR #{number} head {head} has "
-                f"{len(parents) - 1} parents; expected a single non-merge commit"
-            )
-        try:
-            _git(repo, "-c", "user.name=dualbooter", "-c",
-                 "user.email=dualbooter@localhost", "cherry-pick", head)
-        except PatchError:
-            subprocess.run(["git", "-C", str(repo), "cherry-pick", "--abort"],
-                           capture_output=True, text=True)
-            raise PatchError(
-                f"cherry-picking NativeMetal PR #{number} ({head}) onto "
-                f"{PINNED_SIBLINGS['NativeMetal']} conflicted; refusing to "
-                "build without it"
-            )
-        print(f"cherry-picked NativeMetal PR #{number} ({head})")
+    """Cherry-pick unmerged NativeMetal perf/stability PRs onto the pin."""
+    _cherry_pick_pr_specs(
+        repo, NATIVEMETAL_PERF_PRS, "NativeMetal", PINNED_SIBLINGS["NativeMetal"]
+    )
+    _apply_nativemetal_pr154(repo)
     _ensure_nativemetal_includes(repo)
+
+
+def _apply_nativemetal_pr154(repo: Path) -> None:
+    """Apply NativeMetal PR #154 alongside PR #152 without dropping either cache."""
+    _git(repo, "fetch", "origin", "refs/pull/154/head")
+    fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+    if fetched != NATIVEMETAL_PR154_HEAD:
+        raise PatchError(
+            f"NativeMetal PR #154 head is {fetched}, expected "
+            f"{NATIVEMETAL_PR154_HEAD}; upstream PR moved, re-verify before building"
+        )
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", fetched).split()
+    if len(parents) != 2:
+        raise PatchError(
+            f"NativeMetal PR #154 head {fetched} has {len(parents) - 1} parents; "
+            "expected a single non-merge commit"
+        )
+    diff_proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", f"{fetched}^", fetched, "--", *NATIVEMETAL_PR154_FILES],
+        capture_output=True, text=True,
+    )
+    if diff_proc.returncode != 0 or not diff_proc.stdout:
+        raise PatchError("failed to generate diff for NativeMetal PR #154 files")
+    apply_proc = subprocess.run(
+        ["git", "-C", str(repo), "apply", "--3way", "-"],
+        input=diff_proc.stdout, capture_output=True, text=True,
+    )
+    if apply_proc.returncode != 0:
+        detail = (apply_proc.stderr or apply_proc.stdout).strip()
+        raise PatchError(f"failed to apply NativeMetal PR #154 files: {detail}")
+
+    mm_path = repo / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
+    if not mm_path.is_file():
+        raise PatchError(f"NativeAdrenoMetalV2.mm not found at {mm_path}")
+    text = mm_path.read_text()
+
+    replacements = (
+        (
+            "static std::atomic<uint32_t> sPsoCacheStores{0};\n",
+            "static std::atomic<uint32_t> sPsoCacheStores{0};\n"
+            "static std::atomic<uint32_t> sPendingDiskCacheWrites{0};\n"
+            "static constexpr uint32_t kMaxPendingDiskCacheWrites = 64u;\n"
+            "static dispatch_queue_t nm_v2_disk_cache_write_queue(void) {\n"
+            "    static dispatch_queue_t sQueue = nil;\n"
+            "    static dispatch_once_t sOnce;\n"
+            "    dispatch_once(&sOnce, ^{\n"
+            "        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(\n"
+            "            DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);\n"
+            '        sQueue = dispatch_queue_create("org.blu-sharky.NativeAdrenoMetalV2.disk-cache-write", attr);\n'
+            "    });\n"
+            "    return sQueue;\n"
+            "}\n",
+            "sPsoCacheStores queue helper",
+        ),
+        (
+            "                    if (ast == NM_AIR_OK && haveKey) {\n"
+            "                        nm_v2_air_mem_cache().store(cacheKey, &compiled);\n"
+            "                        if (cacheDir) {\n"
+            "                            // Persist cold-compiled shaders into writable cacheDir using the exact\n"
+            "                            // layout probed by nm_v2_pick_writable_cache_dir() (never touch read-only seedDir).\n"
+            "                            (void)nm_air_cache_store_ex(cacheDir, &cacheKey, cacheMetalNaming ? 1 : 0, &compiled);\n"
+            "                        }\n"
+            "                    }\n",
+            "                    if (ast == NM_AIR_OK && haveKey) {\n"
+            "                        nm_v2_air_mem_cache().store(cacheKey, &compiled);\n"
+            "                        if (cacheDir) {\n"
+            "                            // Persist cold-compiled shaders into writable cacheDir using the exact\n"
+            "                            // layout probed by nm_v2_pick_writable_cache_dir() (never touch read-only seedDir).\n"
+            "#ifdef NM_V2_HOST_TEST\n"
+            "                            (void)nm_air_cache_store_ex(cacheDir, &cacheKey, cacheMetalNaming ? 1 : 0, &compiled);\n"
+            "#else\n"
+            "                            if (sPendingDiskCacheWrites.load(std::memory_order_relaxed) < kMaxPendingDiskCacheWrites) {\n"
+            "                                NmAirCompiledShader bgCompiled{};\n"
+            "                                if (nm_air_shader_clone(&compiled, &bgCompiled) == NM_AIR_OK) {\n"
+            "                                    std::string bgDir(cacheDir);\n"
+            "                                    const NmAirCacheKey bgKey = cacheKey;\n"
+            "                                    const int bgMetalNaming = cacheMetalNaming ? 1 : 0;\n"
+            "                                    sPendingDiskCacheWrites.fetch_add(1u, std::memory_order_relaxed);\n"
+            "                                    dispatch_async(nm_v2_disk_cache_write_queue(), ^{\n"
+            "                                        (void)nm_air_cache_store_ex(bgDir.c_str(), &bgKey, bgMetalNaming, &bgCompiled);\n"
+            "                                        NmAirCompiledShader toFree = bgCompiled;\n"
+            "                                        nm_air_shader_free(&toFree);\n"
+            "                                        sPendingDiskCacheWrites.fetch_sub(1u, std::memory_order_relaxed);\n"
+            "                                    });\n"
+            "                                }\n"
+            "                            }\n"
+            "#endif\n"
+            "                        }\n"
+            "                    }\n",
+            "nm_air_cache_store_ex async offload",
+        ),
+        (
+            "            if (canStore) {\n"
+            "                const nm::pso_cache::Status sst = nm::pso_cache::store(\n"
+            "                    psoCacheDir, psoCacheMetalNaming != NO, psoDiskKey, psoCompilerRev, storeRec);\n"
+            "                if (sst == nm::pso_cache::Status::Stored) {\n"
+            "                    sPsoCacheStores.fetch_add(1u, std::memory_order_relaxed);\n"
+            "                }\n"
+            "            }\n",
+            "            if (canStore) {\n"
+            "#ifdef NM_V2_HOST_TEST\n"
+            "                const nm::pso_cache::Status sst = nm::pso_cache::store(\n"
+            "                    psoCacheDir, psoCacheMetalNaming != NO, psoDiskKey, psoCompilerRev, storeRec);\n"
+            "                if (sst == nm::pso_cache::Status::Stored) {\n"
+            "                    sPsoCacheStores.fetch_add(1u, std::memory_order_relaxed);\n"
+            "                }\n"
+            "#else\n"
+            "                if (sPendingDiskCacheWrites.load(std::memory_order_relaxed) < kMaxPendingDiskCacheWrites) {\n"
+            "                    std::string bgDir(psoCacheDir);\n"
+            "                    std::string bgRev(psoCompilerRev);\n"
+            "                    const nm::pso_cache::Key bgKey = psoDiskKey;\n"
+            "                    const bool bgMetalNaming = (psoCacheMetalNaming != NO);\n"
+            "                    auto bgRec = std::make_shared<nm::pso_cache::Record>(storeRec);\n"
+            "                    sPendingDiskCacheWrites.fetch_add(1u, std::memory_order_relaxed);\n"
+            "                    dispatch_async(nm_v2_disk_cache_write_queue(), ^{\n"
+            "                        const nm::pso_cache::Status sst = nm::pso_cache::store(\n"
+            "                            bgDir.c_str(), bgMetalNaming, bgKey, bgRev.c_str(), *bgRec);\n"
+            "                        if (sst == nm::pso_cache::Status::Stored) {\n"
+            "                            sPsoCacheStores.fetch_add(1u, std::memory_order_relaxed);\n"
+            "                        }\n"
+            "                        sPendingDiskCacheWrites.fetch_sub(1u, std::memory_order_relaxed);\n"
+            "                    });\n"
+            "                }\n"
+            "#endif\n"
+            "            }\n",
+            "nm::pso_cache::store async offload",
+        ),
+    )
+
+    for old, new, label in replacements:
+        if text.count(old) != 1:
+            raise PatchError(
+                f"NativeAdrenoMetalV2.mm: expected {label} anchor once, "
+                f"found {text.count(old)}"
+            )
+        text = text.replace(old, new, 1)
+
+    mm_path.write_text(text)
+    print(f"applied NativeMetal PR #154 ({NATIVEMETAL_PR154_HEAD}) alongside PR #152")
 
 
 def _ensure_nativemetal_includes(repo: Path) -> None:
