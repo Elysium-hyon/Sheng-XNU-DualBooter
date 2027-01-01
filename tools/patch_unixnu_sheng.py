@@ -197,6 +197,32 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+def _record_submodule_gitlinks(
+    parent_repo: Path,
+    rel_paths: tuple[str, ...],
+    message: str,
+) -> None:
+    """Record updated submodule HEADs in parent_repo's gitlinks so
+    UniXNU's `step deps` (`git submodule update --init --recursive`)
+    does not roll clean cherry-picked/bumped submodules back to old pins.
+    """
+    if not rel_paths:
+        return
+    _git(parent_repo, "add", "--", *rel_paths)
+    proc = subprocess.run(
+        ["git", "-C", str(parent_repo), "diff", "--cached", "--quiet"],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        _git(
+            parent_repo,
+            "-c", "user.name=dualbooter",
+            "-c", "user.email=dualbooter@localhost",
+            "commit", "-m", message,
+        )
+        print(f"recorded submodule gitlinks in {parent_repo.name}: {', '.join(rel_paths)}")
+
+
 def _pin_checkout(repo: Path, fetch_ref: str, expected_commit: str, label: str) -> None:
     if not (repo / ".git").exists():
         raise PatchError(f"cannot pin {label}: {repo} is not a git checkout")
@@ -253,12 +279,22 @@ def pin_checkouts(device_dir: Path) -> None:
         if not (sub_repo / ".git").exists():
             raise PatchError(f"{label} submodule not found at {sub_repo}")
         _cherry_pick_pr_specs(sub_repo, specs, label, f"{label} pinned")
+    _record_submodule_gitlinks(
+        device_dir,
+        ("drivers/NativeTouchID", *(rel_path for rel_path, _, _ in DEVICE_SUBMODULE_PRS)),
+        "Record patched device submodule gitlinks",
+    )
     _apply_qcom_dwc3_pr9(device_dir / "drivers/QcomDwc3")
     for rel_path, label, specs in UNIXNU_SUBMODULE_PRS:
         sub_repo = siblings["UniXNU"] / rel_path
         if not (sub_repo / ".git").exists():
             raise PatchError(f"{label} submodule not found at {sub_repo}")
         _cherry_pick_pr_specs(sub_repo, specs, label, f"{label} pinned")
+    _record_submodule_gitlinks(
+        siblings["UniXNU"],
+        tuple(rel_path for rel_path, _, _ in UNIXNU_SUBMODULE_PRS),
+        "Record patched UniXNU submodule gitlinks",
+    )
     _require_fingerprint_ta(device_dir)
     _cherry_pick_nativemetal_perf_prs(siblings["NativeMetal"])
 
