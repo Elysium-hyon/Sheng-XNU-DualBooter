@@ -101,7 +101,7 @@ UNIXNU_PRS = (
 )
 UNIXNU_PR465_HEAD = "9746f6c69310413e681852ad6413107d241f922a"
 
-# Unmerged UniXNU-sheng Batch 1 PRs (code commits only; skip porting.toml-only
+# Unmerged UniXNU-sheng PRs (code commits only; skip porting.toml-only
 # doc commits to avoid needless merge conflicts). Each entry is
 # (pr_number, expected_head_sha, (commits...)).
 #   #406 keep content moving while cursor updates (replaces #403)
@@ -298,6 +298,7 @@ def pin_checkouts(device_dir: Path) -> None:
     _cherry_pick_device_prs(device_dir)
     _strip_missing_sleep_sensor_hooks(device_dir)
     _patch_sleep_charging_and_thermal(device_dir)
+    _patch_perf_and_power_defaults(device_dir)
     for rel_path, label, specs in DEVICE_SUBMODULE_PRS:
         sub_repo = device_dir / rel_path
         if not (sub_repo / ".git").exists():
@@ -744,6 +745,68 @@ def _patch_sleep_charging_and_thermal(device_dir: Path) -> None:
     if changed:
         ct_path.write_text(ctext)
     print("patched ShengChargeThermal.h: tuned screen-on floors (JEITA/USB safety unchanged)")
+
+
+def _patch_perf_and_power_defaults(device_dir: Path) -> None:
+    """Tune GPU DCVS, CPU frame floor, and WCN7850 ASPM L1 defaults.
+
+    Reduces ramp latency during scrolling and app launches while keeping all
+    boot-arg overrides, the 95 C GPU thermal envelope, and gpu-ifpc=0 safety
+    unchanged (enabling IFPC/ACD without GMU warm-boot triggers hardware reset
+    on recovery).
+    """
+    gpu_path = device_dir / "package/GpuPowerProbe.cpp"
+    if not gpu_path.is_file():
+        raise PatchError(f"GpuPowerProbe.cpp not found at {gpu_path}")
+    gtext = gpu_path.read_text()
+    gpu_replacements = (
+        ('bootArg("gpu-dcvs-active-min", 1),', 'bootArg("gpu-dcvs-active-min", 4),', "gpu-dcvs-active-min default"),
+        ('bootArg("gpu-dcvs-idle-ms", 80),', 'bootArg("gpu-dcvs-idle-ms", 250),', "gpu-dcvs-idle-ms default"),
+        ('unsigned span = bootArg("gpu-dcvs-span", 3);', 'unsigned span = bootArg("gpu-dcvs-span", 1);', "gpu-dcvs-span default"),
+        (
+            'nanoseconds_to_absolutetime((uint64_t)bootArg("gpu-dcvs-boost-ms", 0) * 1000000, &boostAbs);',
+            'nanoseconds_to_absolutetime((uint64_t)bootArg("gpu-dcvs-boost-ms", 350) * 1000000, &boostAbs);',
+            "gpu-dcvs-boost-ms default",
+        ),
+        ('const bool hidBoost = bootArg(kArgHidBoost, 0) != 0;', 'const bool hidBoost = bootArg(kArgHidBoost, 1) != 0;', "gpu-dcvs-hid-boost default"),
+    )
+    gchanged = False
+    for old, new, label in gpu_replacements:
+        if new in gtext:
+            continue
+        if gtext.count(old) != 1:
+            raise PatchError(f"GpuPowerProbe.cpp: expected {label} anchor once, found {gtext.count(old)}")
+        gtext = gtext.replace(old, new, 1)
+        gchanged = True
+    if gchanged:
+        gpu_path.write_text(gtext)
+    print("patched GpuPowerProbe.cpp: active-min=4, idle-ms=250, span=1, boost-ms=350, hid-boost=1 (gpu-ifpc=0 kept)")
+
+    cpu_path = device_dir / "package/CpuFreqProbe.cpp"
+    if not cpu_path.is_file():
+        raise PatchError(f"CpuFreqProbe.cpp not found at {cpu_path}")
+    ctext = cpu_path.read_text()
+    cpu_old = "unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 1000, frameMs = 300, framePct = 60, primeFramePct = 100, hidBoost = 1;"
+    cpu_new = "unsigned mode = 0, capMHz = 0, minMHz = 0, eMinMHz = 768, boostMs = 1000, frameMs = 300, framePct = 75, primeFramePct = 100, hidBoost = 1;"
+    if cpu_new not in ctext:
+        if ctext.count(cpu_old) != 1:
+            raise PatchError(f"CpuFreqProbe.cpp: expected framePct anchor once, found {ctext.count(cpu_old)}")
+        ctext = ctext.replace(cpu_old, cpu_new, 1)
+        cpu_path.write_text(ctext)
+    print("patched CpuFreqProbe.cpp: framePct=75")
+
+    wifi_path = device_dir / "package/WifiProbe.cpp"
+    if not wifi_path.is_file():
+        raise PatchError(f"WifiProbe.cpp not found at {wifi_path}")
+    wtext = wifi_path.read_text()
+    wifi_old = '        uint32_t wantAspm = 0u;\n        PE_parse_boot_argn("wifi-aspm", &wantAspm, sizeof wantAspm);'
+    wifi_new = '        uint32_t wantAspm = 1u;\n        PE_parse_boot_argn("wifi-aspm", &wantAspm, sizeof wantAspm);'
+    if wifi_new not in wtext:
+        if wtext.count(wifi_old) != 1:
+            raise PatchError(f"WifiProbe.cpp: expected wifi-aspm anchor once, found {wtext.count(wifi_old)}")
+        wtext = wtext.replace(wifi_old, wifi_new, 1)
+        wifi_path.write_text(wtext)
+    print("patched WifiProbe.cpp: wifi-aspm=1 default")
 
 
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
