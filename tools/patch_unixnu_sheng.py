@@ -57,6 +57,10 @@ PINNED_SIBLINGS = {
 #   #179 stacked series (#174 + #178 + #179): bound CPU write records and break
 #        command buffer cycles, YCbCr reentry fix, reclaim BOs/heaps/imports
 #   #176 keep cached reads of unrelated resources after a write in metal-plan
+#   #184 fall back to writable -fmodules-cache-path on RO PCM cache miss
+#   #185 hoist dominating static-offset UBO loads in LICM & CoreImage fixes
+#   #177 defer shader writeback waits until CP reader & compute image writes
+#   #92  drop colour writes to attachments the render pass leaves nil
 NATIVEMETAL_PERF_PRS = (
     (142, "840d6560563cf90d32e596d785f5ca6a8b8cc5b2", ("840d6560563cf90d32e596d785f5ca6a8b8cc5b2",)),
     (147, "5a32cad5fb8706d35358a2aabf78778d5d554142", ("5a32cad5fb8706d35358a2aabf78778d5d554142",)),
@@ -72,6 +76,26 @@ NATIVEMETAL_PERF_PRS = (
         ),
     ),
     (176, "3cc4fe9bc65ad9060793ee757309f7119ab78160", ("3cc4fe9bc65ad9060793ee757309f7119ab78160",)),
+    (184, "892233ceb3382e7c69a5bf6d0dc6263c19e4323c", ("892233ceb3382e7c69a5bf6d0dc6263c19e4323c",)),
+    (
+        185,
+        "2006bfdfb3476c6f1c18f751d58be76f567dbdd9",
+        (
+            "b82af6908130610796e2e59a6d24a3b227954338",
+            "2006bfdfb3476c6f1c18f751d58be76f567dbdd9",
+        ),
+    ),
+    (
+        177,
+        "c9e2271ab3978f0032ff4c56be98ea3aeba1c2a4",
+        (
+            "5afb40c9c1c432899230f73409e3c46af83cd728",
+            "fdb5b433072839bf862b918d2f69838be604d882",
+            "5994fc1440ced6ef6bf978f7b3892cf993bbb44b",
+            "c9e2271ab3978f0032ff4c56be98ea3aeba1c2a4",
+        ),
+    ),
+    (92, "5ff7950d738d53c35ab16e489c04c2a63545dd02", ("9eaf022f26e0a08c63f8954df9a11f9484ad864f",)),
 )
 
 # NativeMetal PR #154 (Mesa 85fda ir3 opts + async no-fsync disk shader cache)
@@ -807,6 +831,27 @@ def _patch_perf_and_power_defaults(device_dir: Path) -> None:
         wtext = wtext.replace(wifi_old, wifi_new, 1)
         wifi_path.write_text(wtext)
     print("patched WifiProbe.cpp: wifi-aspm=1 default")
+
+    edge_path = device_dir / "patches/xnu-12377/zzzzzzzzzzz-sheng-edge-matrix.patch"
+    if not edge_path.is_file():
+        raise PatchError(f"zzzzzzzzzzz-sheng-edge-matrix.patch not found at {edge_path}")
+    etext = edge_path.read_text()
+    edge_old = (
+        '+\tuint32_t sheng_edge_pe_spill = 0;\n'
+        '+\tPE_parse_boot_argn("edge-pe-spill", &sheng_edge_pe_spill, sizeof(sheng_edge_pe_spill));'
+    )
+    edge_new = (
+        '+\tuint32_t sheng_edge_pe_spill = 1;\n'
+        '+\tPE_parse_boot_argn("edge-pe-spill", &sheng_edge_pe_spill, sizeof(sheng_edge_pe_spill));'
+    )
+    if edge_new not in etext:
+        if etext.count(edge_old) != 1:
+            raise PatchError(
+                f"zzzzzzzzzzz-sheng-edge-matrix.patch: expected edge-pe-spill anchor once, found {etext.count(edge_old)}"
+            )
+        etext = etext.replace(edge_old, edge_new, 1)
+        edge_path.write_text(etext)
+    print("patched zzzzzzzzzzz-sheng-edge-matrix.patch: edge-pe-spill=1 default")
 
 
 def _cherry_pick_nativemetal_perf_prs(repo: Path) -> None:
