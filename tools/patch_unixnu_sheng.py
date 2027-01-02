@@ -1552,6 +1552,12 @@ def compute_geometry(userdata: dict, partition_gib: int, partition_first_lba: in
     if partition_gib == 113 and partition_first_lba is None and partition_last_lba is None:
         partition_first_lba = 34350592
         partition_last_lba = 64007162
+    # Expanded layout: Android userdata 40 GiB (sectors 3094784..13580543),
+    # unixnu takes the rest (13580544..64007162, 192.31 GiB). A 192 GiB
+    # build on this fork means that exact partition.
+    if partition_gib == 192 and partition_first_lba is None and partition_last_lba is None:
+        partition_first_lba = 13580544
+        partition_last_lba = 64007162
     if (partition_first_lba is None) != (partition_last_lba is None):
         raise PatchError("partition first and last LBA must be supplied together")
     if partition_first_lba is not None and partition_last_lba is not None:
