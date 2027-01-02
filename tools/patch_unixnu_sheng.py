@@ -893,6 +893,18 @@ def _patch_perf_and_power_defaults(device_dir: Path) -> None:
         cpu_path.write_text(ctext)
     print("patched CpuFreqProbe.cpp: gate mem_bcm effPressure cap to thermal_level >= 3")
 
+    gold_shed_old = "unsigned boostEn = 0, boostMaxC = 95, boostResumeC = 0, memBcmEn = 1, thermalLegacy = 0, eShedEn = 1, goldShedEn = 1, d2ShedTurbo = 0;"
+    gold_shed_new = "unsigned boostEn = 0, boostMaxC = 95, boostResumeC = 0, memBcmEn = 1, thermalLegacy = 0, eShedEn = 1, goldShedEn = 0, d2ShedTurbo = 0;"
+    ctext = cpu_path.read_text()
+    if gold_shed_new not in ctext:
+        if ctext.count(gold_shed_old) != 1:
+            raise PatchError(
+                f"CpuFreqProbe.cpp: expected goldShedEn anchor once, found {ctext.count(gold_shed_old)}"
+            )
+        ctext = ctext.replace(gold_shed_old, gold_shed_new, 1)
+        cpu_path.write_text(ctext)
+    print("patched CpuFreqProbe.cpp: goldShedEn=0 default (keep CPU 6 online on desktop)")
+
     sched_path = device_dir / "package/display/ShengDpu9Sched.inc"
     if not sched_path.is_file():
         raise PatchError(f"ShengDpu9Sched.inc not found at {sched_path}")
@@ -998,6 +1010,40 @@ def _patch_nativemetal_a740_perf(repo: Path) -> None:
             "            }",
             "A740 small UI SYSMEM cap",
         ),
+        (
+            "        } else if chip_id == ADRENO750_CHIP_ID\n"
+            "            && tiles == 1\n"
+            "            && pass_pixels <= 393_216\n"
+            "            && draw_count >= 1\n"
+            "            && draw_count <= 6\n"
+            "        {\n"
+            "            return true;\n"
+            "        }",
+            "        } else if ((chip_id == ADRENO750_CHIP_ID && pass_pixels <= 393_216)\n"
+            "            || (chip_id == ADRENO740_CHIP_ID && pass_pixels <= 196_608))\n"
+            "            && tiles == 1\n"
+            "            && draw_count >= 1\n"
+            "            && draw_count <= 6\n"
+            "        {\n"
+            "            return true;\n"
+            "        }",
+            "A740 small FB-fetch SYSMEM fast path",
+        ),
+        (
+            "        && if chip_id == ADRENO750_CHIP_ID {\n"
+            "            draw_count <= 96 && !is_linear_heavy_fb_candidate\n"
+            "        } else {\n"
+            "            draw_count <= 16 && !has_fb_fetch_barrier\n"
+            "        };",
+            "        && if chip_id == ADRENO750_CHIP_ID {\n"
+            "            draw_count <= 96 && !is_linear_heavy_fb_candidate\n"
+            "        } else if chip_id == ADRENO740_CHIP_ID {\n"
+            "            draw_count <= 48 && !has_fb_fetch_barrier\n"
+            "        } else {\n"
+            "            draw_count <= 16 && !has_fb_fetch_barrier\n"
+            "        };",
+            "A740 linear multi-tile UI draw cap 16->48",
+        ),
     )
     bb_changed = False
     for old, new, label in bb_replacements:
@@ -1009,34 +1055,50 @@ def _patch_nativemetal_a740_perf(repo: Path) -> None:
         bb_changed = True
     if bb_changed:
         bb_path.write_text(bb_text)
-    print("patched batch_builder.rs: enabled A740 1-draw multi-tile & small UI SYSMEM fast paths")
+    print("patched batch_builder.rs: enabled A740 SYSMEM fast paths, small FB-fetch, and linear UI cap 48")
 
     em_path = repo / "cpp/pm4-a740/src/emitter.cpp"
     if not em_path.is_file():
         raise PatchError(f"emitter.cpp not found at {em_path}")
     em_text = em_path.read_text()
-    em_old = (
-        '        const char *env = std::getenv("NATIVE_METAL_ENABLE_A740_GMEM_CLEAR_UBWC");\n'
-        "        if (env && env[0] != '\\0') return env[0] != '0';\n"
-        "#if defined(TARGET_OS_IOS) && TARGET_OS_IOS\n"
-        "        return true;\n"
-        "#else\n"
-        "        return false;\n"
-        "#endif"
+    em_replacements = (
+        (
+            '        const char *env = std::getenv("NATIVE_METAL_ENABLE_A740_GMEM_CLEAR_UBWC");\n'
+            "        if (env && env[0] != '\\0') return env[0] != '0';\n"
+            "#if defined(TARGET_OS_IOS) && TARGET_OS_IOS\n"
+            "        return true;\n"
+            "#else\n"
+            "        return false;\n"
+            "#endif",
+            '        const char *env = std::getenv("NATIVE_METAL_ENABLE_A740_GMEM_CLEAR_UBWC");\n'
+            "        if (env && env[0] != '\\0') return env[0] != '0';\n"
+            "        return true;",
+            "a740_gmem_clear_ubwc_enabled",
+        ),
+        (
+            "    const bool present_only = !force_full_present && limits.emit_ib1_preamble &&\n"
+            "        limits.chip_id == NM_ADRENO750_CHIP_ID && hdr.command_count == 1 &&\n"
+            "        commands[0].opcode == NM_CMD_PRESENT_SCANOUT;",
+            "    const bool present_only = !force_full_present && limits.emit_ib1_preamble &&\n"
+            "        (limits.chip_id == NM_ADRENO750_CHIP_ID || limits.chip_id == NM_ADRENO740_CHIP_ID) &&\n"
+            "        hdr.command_count == 1 &&\n"
+            "        commands[0].opcode == NM_CMD_PRESENT_SCANOUT;",
+            "A740 present_only short-present fast path",
+        ),
     )
-    em_new = (
-        '        const char *env = std::getenv("NATIVE_METAL_ENABLE_A740_GMEM_CLEAR_UBWC");\n'
-        "        if (env && env[0] != '\\0') return env[0] != '0';\n"
-        "        return true;"
-    )
-    if em_new not in em_text:
+    em_changed = False
+    for em_old, em_new, em_label in em_replacements:
+        if em_new in em_text:
+            continue
         if em_text.count(em_old) != 1:
             raise PatchError(
-                f"emitter.cpp: expected a740_gmem_clear_ubwc_enabled anchor once, found {em_text.count(em_old)}"
+                f"emitter.cpp: expected {em_label} anchor once, found {em_text.count(em_old)}"
             )
         em_text = em_text.replace(em_old, em_new, 1)
+        em_changed = True
+    if em_changed:
         em_path.write_text(em_text)
-    print("patched emitter.cpp: enabled macOS A740 GMEM clear UBWC by default")
+    print("patched emitter.cpp: enabled macOS A740 GMEM clear UBWC and short present_only fast path")
 
     air_path = repo / "cpp/air-to-nir/src/air_to_nir_cabi.cpp"
     if not air_path.is_file():
@@ -1064,6 +1126,79 @@ def _patch_nativemetal_a740_perf(repo: Path) -> None:
         air_text = air_text.replace(air_old, air_new, 1)
         air_path.write_text(air_text)
     print("patched air_to_nir_cabi.cpp: enabled load_shader_consts_via_preamble on A740 by default")
+
+    mm_path = repo / "objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm"
+    if not mm_path.is_file():
+        raise PatchError(f"NativeAdrenoMetalV2.mm not found at {mm_path}")
+    mm_text = mm_path.read_text()
+    mm_replacements = (
+        (
+            "    uint64_t usedRoots[128];\n"
+            "    const uint32_t nRoots = nm_v2_batch_import_roots(_dev, batch, usedRoots, 128);\n"
+            "    if (nRoots > 1 && nRoots <= 128) std::sort(usedRoots, usedRoots + nRoots);\n"
+            "    auto used = [&](uint64_t tok) {\n"
+            "        return nRoots > 128 || std::binary_search(usedRoots, usedRoots + nRoots, tok);\n"
+            "    };\n"
+            "    NmV2ImportSeed stackSeeds[128];",
+            "    uint64_t usedRoots[512];\n"
+            "    const uint32_t nRoots = nm_v2_batch_import_roots(_dev, batch, usedRoots, 512);\n"
+            "    if (nRoots > 1 && nRoots <= 512) std::sort(usedRoots, usedRoots + nRoots);\n"
+            "    auto used = [&](uint64_t tok) {\n"
+            "        return nRoots > 512 || std::binary_search(usedRoots, usedRoots + nRoots, tok);\n"
+            "    };\n"
+            "    NmV2ImportSeed stackSeeds[512];",
+            "usedRoots/stackSeeds 128->512",
+        ),
+        (
+            "        entry.reserved = 0u;\n"
+            "        if (heapSeeds.empty() && stackCount < 128u) {",
+            "        entry.reserved = 0u;\n"
+            "        if (heapSeeds.empty() && stackCount < 512u) {",
+            "liveIoSurfaceRoots stackCount cap 128->512",
+        ),
+        (
+            "            entry.reserved = 1u; /* NM_V2_IMPORT_SEED_FLAG_MANAGED_NOCOPY */\n"
+            "            if (heapSeeds.empty() && stackCount < 128u) {",
+            "            entry.reserved = 1u; /* NM_V2_IMPORT_SEED_FLAG_MANAGED_NOCOPY */\n"
+            "            if (heapSeeds.empty() && stackCount < 512u) {",
+            "liveNoCopyRoots stackCount cap 128->512",
+        ),
+        (
+            "    const BOOL sScheduledPresentEnabled =\n"
+            "        nm_v2_scheduled_present_enabled_for_device(nm_v2_state_chip_id(st), st ? st->_dev : nullptr);",
+            "    const BOOL sScheduledPresentEnabled =\n"
+            "        nm_v2_scheduled_present_enabled_for_device(nm_v2_state_chip_id(st), st ? st->_dev : nullptr) ||\n"
+            "        ([&]() -> BOOL {\n"
+            "            if (nm_v2_state_chip_id(st) != NM_ADRENO740_CHIP_ID) return NO;\n"
+            "#ifdef NM_V2_HOST_TEST\n"
+            "            if (nm_v2_scheduled_present_env_override() >= 0) return NO;\n"
+            "#else\n"
+            "            static int sA740SchedOv = -1;\n"
+            "            static dispatch_once_t sA740SchedOnce;\n"
+            "            dispatch_once(&sA740SchedOnce, ^{\n"
+            "                sA740SchedOv = nm_v2_scheduled_present_env_override();\n"
+            "            });\n"
+            "            if (sA740SchedOv >= 0) return NO;\n"
+            "#endif\n"
+            "            const NSUInteger qPrio = _queue ? [_queue getGPUPriority] : 1u;\n"
+            "            return (qPrio != 2u && qPrio != 3u) ? YES : NO;\n"
+            "        }());",
+            "A740 Ring 0 FIFO scheduledPresent",
+        ),
+    )
+    mm_changed = False
+    for mm_old, mm_new, mm_label in mm_replacements:
+        if mm_new in mm_text:
+            continue
+        if mm_text.count(mm_old) != 1:
+            raise PatchError(
+                f"NativeAdrenoMetalV2.mm: expected {mm_label} anchor once, found {mm_text.count(mm_old)}"
+            )
+        mm_text = mm_text.replace(mm_old, mm_new, 1)
+        mm_changed = True
+    if mm_changed:
+        mm_path.write_text(mm_text)
+    print("patched NativeAdrenoMetalV2.mm: expanded usedRoots/stackSeeds to 512 and enabled A740 Ring 0 FIFO scheduledPresent")
 
 
 def _apply_nativemetal_pr182(repo: Path) -> None:
