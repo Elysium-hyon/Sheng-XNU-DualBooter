@@ -68,7 +68,7 @@ NATIVEMETAL_PERF_PRS = (
     (175, "1f08f503e9c1686bc53a94c2a0dd35ecce80ccf6", ("1f08f503e9c1686bc53a94c2a0dd35ecce80ccf6",)),
     (
         179,
-        "812805edc43e76afd62a36a39bc05d776ab5be21",
+        "09625084ed6f6bcff5106ce8545378f6ec4f1cb7",
         (
             "f2a7c28091af308a973a1e72e8535afae9efff92",  # #174
             "d47ada9d3f19dcfb97ca75c8d09ac3a94deb6d7b",  # #178
@@ -116,14 +116,15 @@ NATIVEMETAL_PR182_HEAD = "b90109616777abf9e346545b3e5f8cef5fc998f9"
 
 # Unmerged UniXNU core PRs cherry-picked onto the pinned commit.
 #   #480 backport 5 upstream Mesa Turnip LRZ, descriptor, and NULL-check fixes
-#   #464 flush cache lines of pages leaving the cacheable type
+#   #464 flush cache lines of pages leaving the cacheable type (applied via helper
+#        below because #464 was rebased onto a newer series file tail)
 #   #465 map uncached DRAM as Normal non-cacheable (applied via helper below
 #        because #464 and #465 both append to the same series file tail)
 UNIXNU_PRS = (
     (480, "0087de9eaf303f8a5fe8844ff616766703b5700c", ("0087de9eaf303f8a5fe8844ff616766703b5700c",)),
-    (464, "94d369e2196f689837c40b9d1e5ba186390cd0fd", ("94d369e2196f689837c40b9d1e5ba186390cd0fd",)),
 )
-UNIXNU_PR465_HEAD = "9746f6c69310413e681852ad6413107d241f922a"
+UNIXNU_PR464_HEAD = "df456f8ce22fd4f3c25fc20402efd7c50fcfc15f"
+UNIXNU_PR465_HEAD = "18e228b6ffb031e159b4ed762e8cf9cfb00345b1"
 
 # Unmerged UniXNU-sheng PRs (code commits only; skip porting.toml-only
 # doc commits to avoid needless merge conflicts). Each entry is
@@ -318,6 +319,7 @@ def pin_checkouts(device_dir: Path) -> None:
     _cherry_pick_pr_specs(
         siblings["UniXNU"], UNIXNU_PRS, "UniXNU", PINNED_SIBLINGS["UniXNU"]
     )
+    _apply_unixnu_pr464(siblings["UniXNU"])
     _apply_unixnu_pr465(siblings["UniXNU"])
     _cherry_pick_device_prs(device_dir)
     _strip_missing_sleep_sensor_hooks(device_dir)
@@ -605,6 +607,60 @@ def _require_fingerprint_ta(device_dir: Path) -> None:
         text = text.replace(anchor, inject + anchor)
     path.write_text(text)
     print("fingerprint TA hard-required; extraction runs before staging (#387)")
+
+
+def _apply_unixnu_pr464(repo: Path) -> None:
+    """Apply UniXNU PR #464 (flush lines of uncached pages) without series context conflict."""
+    _git(repo, "fetch", "--no-recurse-submodules", "origin", "refs/pull/464/head")
+    fetched = _git(repo, "rev-parse", "FETCH_HEAD")
+    if fetched != UNIXNU_PR464_HEAD:
+        raise PatchError(
+            f"UniXNU PR #464 head is {fetched}, expected {UNIXNU_PR464_HEAD}; "
+            "upstream PR moved, re-verify before building"
+        )
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", fetched).split()
+    if len(parents) != 2:
+        raise PatchError(
+            f"UniXNU PR #464 head {fetched} has {len(parents) - 1} parents; "
+            "expected a single non-merge commit"
+        )
+    patch_rel = "patches/xnu-12377/arm64-flush-lines-of-uncached-pages.patch"
+    series_rel = "profiles/arch/arm64e/patches/xnu/series"
+    patch_path = repo / patch_rel
+    series_path = repo / series_rel
+    if not series_path.is_file():
+        raise PatchError(f"UniXNU series file not found at {series_path}")
+
+    show_proc = subprocess.run(
+        ["git", "-C", str(repo), "show", f"{fetched}:{patch_rel}"],
+        capture_output=True, text=True,
+    )
+    if show_proc.returncode != 0 or not show_proc.stdout:
+        raise PatchError(f"failed to read {patch_rel} from UniXNU PR #464")
+    patch_path.parent.mkdir(parents=True, exist_ok=True)
+    patch_path.write_text(show_proc.stdout)
+
+    entry = "../../../../../patches/xnu-12377/arm64-flush-lines-of-uncached-pages.patch\n"
+    series_text = series_path.read_text()
+    if entry not in series_text:
+        if not series_text.endswith("\n"):
+            series_text += "\n"
+        series_text += entry
+        series_path.write_text(series_text)
+
+    _git(repo, "add", "--", patch_rel, series_rel)
+    diff_proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--cached", "--quiet"],
+        capture_output=True, text=True,
+    )
+    if diff_proc.returncode != 0:
+        _git(
+            repo,
+            "-c", "user.name=dualbooter",
+            "-c", "user.email=dualbooter@localhost",
+            "commit", "-m", "Apply UniXNU PR #464 (flush lines of uncached pages)",
+        )
+    print(f"applied UniXNU PR #464 ({UNIXNU_PR464_HEAD}) via series append")
 
 
 def _apply_unixnu_pr465(repo: Path) -> None:
